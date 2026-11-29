@@ -37,8 +37,8 @@ class Settings(BaseSettings):
     
     # Groq Configuration
     GROQ_API_KEY: str = ""
-    GROQ_MODEL: str = ""
-    GROQ_FAST_MODEL: str = ""
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
+    GROQ_FAST_MODEL: str = "llama-3.1-8b-instant"
     
     # LangSmith Observability
     LANGSMITH_TRACING: str = "false"
