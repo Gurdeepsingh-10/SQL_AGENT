@@ -71,6 +71,11 @@ DIALECT_RULES: Dict[str, str] = {
 - Use COALESCE() for NULL handling
 - Date arithmetic: datetime(col, '+7 days')""",
 
+    "duckdb": """DuckDB-specific rules:
+- Use PostgreSQL-style identifiers and SQL analytical functions
+- Use LIMIT/OFFSET and standard window functions
+- Do not use external files, extensions, administrative or write SQL""",
+
     "mssql": """SQL Server-specific rules:
 - Use LIKE for case-insensitive matching (depends on collation)
 - Use GETDATE() or SYSDATETIME() for current time

@@ -1,7 +1,7 @@
 """Authenticated, connection-scoped SQL editor and explorer endpoints."""
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import inspect
+from app.core.introspection import inspect_target
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -87,7 +87,7 @@ def schema(connection_id: int, user: User = Depends(get_current_user), db: Sessi
     engine = _engine(_owned_connection(db, user, connection_id))
     try:
         with engine.connect() as connection:
-            inspector = inspect(connection)
+            inspector = inspect_target(connection)
             names = sorted(inspector.get_table_names())
             tables = []
             # Bound metadata collection; large databases require pagination later.

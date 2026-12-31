@@ -88,8 +88,60 @@ def target_options(connection_url: str):
         internal = make_url(settings.DATABASE_URL)
         if internal.get_backend_name() == "sqlite" and internal.database and path == Path(internal.database).resolve():
             raise TargetPolicyError("The application's internal database is not a permitted target.")
-        return make_url("sqlite:///file:" + quote(str(path), safe="/:") + "?mode=ro&uri=true"), {"check_same_thread": False}
-    raise TargetPolicyError("Supported databases: PostgreSQL and opt-in local SQLite.")
+        return make_url("sqlite:///file:" + quote(path.as_posix(), safe="/:") + "?mode=ro&uri=true"), {"check_same_thread": False}
+    if url.drivername in {"mysql", "mysql+pymysql", "mariadb", "mariadb+pymysql"}:
+        if not settings.ENABLE_MYSQL_TARGETS:
+            raise TargetPolicyError("MySQL/MariaDB targets are disabled by the operator.")
+        if not url.host or not url.username or not url.database or url.query:
+            raise TargetPolicyError("A MySQL hostname, user and database are required; URL options are not accepted.")
+        port = url.port or 3306
+        if port not in {int(p.strip()) for p in settings.TARGET_MYSQL_PORTS.split(",") if p.strip()}:
+            raise TargetPolicyError("This MySQL port is not permitted.")
+        address = resolve_target(url.host, port)
+        url = url.set(drivername="mysql+pymysql", port=port)
+        return url, {"pinned_address": address}
+    if url.drivername == "duckdb":
+        if not settings.LOCAL_DUCKDB_DIRECTORY or not url.database or url.query or url.database == ":memory:":
+            raise TargetPolicyError("Local DuckDB files require an explicitly configured directory.")
+        root = Path(settings.LOCAL_DUCKDB_DIRECTORY).resolve()
+        path = Path(url.database).resolve()
+        if not path.is_relative_to(root) or not path.is_file() or path.suffix.lower() != ".duckdb":
+            raise TargetPolicyError("DuckDB file is outside the configured directory or is not a .duckdb file.")
+        return url.set(database=str(path)), {"read_only": True, "config": {
+            "enable_external_access": False, "allow_unsigned_extensions": False,
+            "autoinstall_known_extensions": False, "autoload_known_extensions": False,
+            "threads": 2, "memory_limit": "256MB",
+        }}
+    raise TargetPolicyError("Supported databases: PostgreSQL, opt-in MySQL/MariaDB, local SQLite and DuckDB.")
+
+
+def engine_options(url, args):
+    """Pin MySQL sockets while retaining the hostname for TLS verification."""
+    if url.drivername == "mysql+pymysql":
+        import pymysql
+        address = args["pinned_address"]
+
+        def creator():
+            connection = pymysql.Connection(
+                host=url.host, port=url.port, user=url.username, password=url.password or "",
+                database=url.database, charset="utf8mb4", ssl_ca=certifi.where(),
+                ssl_verify_cert=True, ssl_verify_identity=True, defer_connect=True,
+                local_infile=False, connect_timeout=10, read_timeout=15, write_timeout=10,
+            )
+            sock = socket.create_connection((address, url.port), timeout=10)
+            try:
+                connection.connect(sock=sock)
+                with connection.cursor() as cursor:
+                    cursor.execute("SET SESSION TRANSACTION READ ONLY")
+                return connection
+            except BaseException:
+                sock.close()
+                connection.close()
+                raise
+
+        return {"creator": creator}
+    return {"connect_args": args}
+
 
 
 class ConnectionManager:
@@ -109,7 +161,7 @@ class ConnectionManager:
         engine = None
         try:
             url, args = target_options(connection_url)
-            engine = create_engine(url, poolclass=NullPool, connect_args=args, hide_parameters=True)
+            engine = create_engine(url, poolclass=NullPool, hide_parameters=True, **engine_options(url, args))
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
             return True, None
@@ -131,7 +183,8 @@ class ConnectionManager:
                 return cached[1]
             url, args = target_options(connection_url)
             engine = create_engine(
-                url, connect_args=args, hide_parameters=True, pool_size=2, max_overflow=1,
+                url, hide_parameters=True, pool_size=2, max_overflow=1,
+                **engine_options(url, args),
                 pool_pre_ping=True, pool_timeout=5, pool_recycle=300,
             )
             if cached:

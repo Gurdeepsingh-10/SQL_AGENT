@@ -132,6 +132,9 @@ class Settings(BaseSettings):
     ENABLE_SQL_MUTATIONS: bool = False
     WRITE_SQLITE_DIRECTORY: str = ""
     TARGET_POSTGRES_PORTS: str = "5432"
+    ENABLE_MYSQL_TARGETS: bool = False
+    TARGET_MYSQL_PORTS: str = "3306"
+    LOCAL_DUCKDB_DIRECTORY: str = ""
 
     # SQL Agent Settings
     MAX_QUERY_COMPLEXITY: int = 100

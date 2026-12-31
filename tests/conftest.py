@@ -4,6 +4,8 @@ import shutil
 import secrets
 import tempfile
 import socket
+import ipaddress
+from threading import local
 from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
@@ -16,14 +18,30 @@ for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy
 
 _ORIGINAL_CONNECT = socket.socket.connect
 _ORIGINAL_CONNECT_EX = socket.socket.connect_ex
+_ORIGINAL_SOCKETPAIR = socket.socketpair
+_SOCKETPAIR = local()
 
 def _guard_network(connect):
     def guarded(sock, address):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
-            raise AssertionError("External network access is disabled in tests")
+            # Windows implements asyncio's private socketpair with a loopback
+            # TCP connection. Allow only that standard-library operation,
+            # never ordinary application loopback or external sockets.
+            allowed = getattr(_SOCKETPAIR, "active", False) and ipaddress.ip_address(address[0]).is_loopback
+            if not allowed:
+                raise AssertionError("External network access is disabled in tests")
         return connect(sock, address)
     return guarded
 
+def _guarded_socketpair(*args, **kwargs):
+    _SOCKETPAIR.active = True
+    try:
+        return _ORIGINAL_SOCKETPAIR(*args, **kwargs)
+    finally:
+        _SOCKETPAIR.active = False
+
+
+socket.socketpair = _guarded_socketpair
 socket.socket.connect = _guard_network(_ORIGINAL_CONNECT)
 socket.socket.connect_ex = _guard_network(_ORIGINAL_CONNECT_EX)
 
@@ -59,6 +77,9 @@ os.environ["LOCAL_SQLITE_DIRECTORY"] = ""
 os.environ["ENABLE_SQL_MUTATIONS"] = "false"
 os.environ["WRITE_SQLITE_DIRECTORY"] = ""
 os.environ["TARGET_POSTGRES_PORTS"] = "5432"
+os.environ["ENABLE_MYSQL_TARGETS"] = "false"
+os.environ["TARGET_MYSQL_PORTS"] = "3306"
+os.environ["LOCAL_DUCKDB_DIRECTORY"] = ""
 os.environ["MAX_QUERY_COMPLEXITY"] = "100"
 os.environ["QUERY_TIMEOUT_SECONDS"] = "30"
 os.environ["ENABLE_WRITE_OPERATIONS"] = "false"
@@ -89,6 +110,7 @@ def pytest_sessionfinish(session, exitstatus):
         sys.modules["app.database"].engine.dispose()
     socket.socket.connect = _ORIGINAL_CONNECT
     socket.socket.connect_ex = _ORIGINAL_CONNECT_EX
+    socket.socketpair = _ORIGINAL_SOCKETPAIR
     shutil.rmtree(_TEST_TEMP_DIR, ignore_errors=True)
 
 

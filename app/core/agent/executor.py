@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from typing import Dict, Any, List, Optional
 import time
+from threading import Timer
 import json
 import base64
 from app.utils.logger import get_logger
@@ -84,6 +85,16 @@ def _classify_error(error_message: str) -> str:
 # SQLExecutor
 # ---------------------------------------------------------------------------
 
+
+def _mysql_read_transaction(connection, timeout):
+    # Fail closed for versions which cannot enforce these statement budgets.
+    if getattr(connection.dialect, "is_mariadb", False):
+        connection.exec_driver_sql(f"SET SESSION max_statement_time = {max(0.001, float(timeout))}")
+    else:
+        connection.exec_driver_sql(f"SET SESSION MAX_EXECUTION_TIME = {max(1, int(timeout * 1000))}")
+    connection.exec_driver_sql("START TRANSACTION READ ONLY")
+
+
 class SQLExecutor:
     """
     Executes SQL queries safely with retry logic, error classification,
@@ -100,7 +111,7 @@ class SQLExecutor:
     def execute_query(self, sql, params=None, max_rows=MAX_RESULT_ROWS, *, timeout=None):
         outcome = self._execute_query(sql, params, max_rows, timeout=timeout)
         dialect = self.engine.dialect.name
-        SQL_EXECUTIONS.labels(dialect if dialect in {"sqlite", "postgresql"} else "other",
+        SQL_EXECUTIONS.labels(dialect if dialect in {"sqlite", "postgresql", "mysql", "duckdb"} else "other",
                               "success" if outcome["success"] else "failure").inc()
         return outcome
 
@@ -121,7 +132,7 @@ class SQLExecutor:
         start = time.monotonic()
         dialect = self.engine.dialect.name
         try:
-            if dialect not in {"sqlite", "postgresql"}:
+            if dialect not in {"sqlite", "postgresql", "mysql", "duckdb"}:
                 raise ValueError("Read-only enforcement is not available for this database.")
             if params:
                 raise ValueError("Parameterized execution is not yet supported by this interface.")
@@ -147,6 +158,30 @@ class SQLExecutor:
                             return self._read_result(result, max_rows, start)
                         finally:
                             result.close()
+                if dialect == "mysql":
+                    with connection.begin():
+                        _mysql_read_transaction(connection, timeout)
+                        result = connection.execution_options(stream_results=True).exec_driver_sql(safe_sql)
+                        try:
+                            return self._read_result(result, max_rows, start)
+                        finally:
+                            result.close()
+                if dialect == "duckdb":
+                    # The target is opened read-only with external access and extension
+                    # loading disabled. DuckDB interruption is cooperative.
+                    raw = connection.connection.driver_connection
+                    timer = Timer(timeout, raw.interrupt)
+                    timer.daemon = True
+                    timer.start()
+                    try:
+                        result = connection.exec_driver_sql(safe_sql)
+                        try:
+                            return self._read_result(result, max_rows, start)
+                        finally:
+                            result.close()
+                    finally:
+                        timer.cancel()
+                        timer.join()
                 # SQLite lacks SET TRANSACTION READ ONLY. The connection-local
                 # query_only pragma is reset in finally before returning it to the pool.
                 raw = connection.connection.driver_connection
@@ -230,7 +265,7 @@ class SQLExecutor:
         """Only an admitted read-only statement may be explained, never ANALYZE."""
         try:
             dialect = self.engine.dialect.name
-            if dialect not in {"sqlite", "postgresql"}:
+            if dialect not in {"sqlite", "postgresql", "mysql", "duckdb"}:
                 raise ValueError("Unsupported dialect.")
             safe_sql = inject_row_limit(sql, dialect=dialect)
             with self.engine.connect() as connection:
@@ -238,10 +273,22 @@ class SQLExecutor:
                     if dialect == "postgresql":
                         connection.exec_driver_sql("SET TRANSACTION READ ONLY")
                         connection.exec_driver_sql("SET LOCAL statement_timeout = 5000")
+                    if dialect == "mysql":
+                        _mysql_read_transaction(connection, 5)
                     prefix = "EXPLAIN QUERY PLAN " if dialect == "sqlite" else "EXPLAIN "
-                    result = connection.exec_driver_sql(prefix + safe_sql)
-                    plan = [dict(zip(result.keys(), row)) for row in result.fetchmany(100)]
-                    result.close()
+                    timer = None
+                    if dialect == "duckdb":
+                        timer = Timer(5, connection.connection.driver_connection.interrupt)
+                        timer.daemon = True
+                        timer.start()
+                    try:
+                        result = connection.exec_driver_sql(prefix + safe_sql)
+                        plan = [dict(zip(result.keys(), row)) for row in result.fetchmany(100)]
+                        result.close()
+                    finally:
+                        if timer:
+                            timer.cancel()
+                            timer.join()
             return {"success": True, "execution_plan": plan, "message": "Execution plan retrieved"}
         except Exception:
             return {"success": False, "execution_plan": None, "error": "Unable to retrieve execution plan",
