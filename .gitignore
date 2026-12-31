@@ -60,3 +60,6 @@ Thumbs.db
 # venv
 venv
 .venv/
+
+frontend/node_modules/
+app/static/workspace/

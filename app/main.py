@@ -2,6 +2,7 @@
 Main FastAPI application entry point.
 """
 
+from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -11,7 +12,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import init_db
 from app.core.middleware import log_requests_middleware, error_handler_middleware, setup_cors
-from app.api.routes import auth, agent, connections, dashboard
+from app.api.routes import auth, agent, connections, dashboard, workspace
 from app.utils.logger import get_logger
 from app.utils.redact import redact_database_url
 
@@ -52,16 +53,29 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # Include routers
 app.include_router(auth.router)
+app.include_router(workspace.router)
 app.include_router(agent.router)
 app.include_router(connections.router)  # Already has /connections prefix
 app.include_router(dashboard.router, prefix="/dashboard", tags=["Dashboard"])
 
-# Mount static files
-app.mount("/static", StaticFiles(directory="app/static"), name="static")
+# Serve the built React app on the same origin as the API. Keep the legacy
+# UI accessible during migration; a backend-only checkout remains usable.
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+WORKSPACE_DIST = STATIC_DIR / "workspace"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if WORKSPACE_DIST.is_dir():
+    app.mount("/workspace-assets", StaticFiles(directory=WORKSPACE_DIST), name="workspace-assets")
+
 
 @app.get("/")
 async def read_index():
-    return FileResponse('app/static/index.html')
+    index = WORKSPACE_DIST / "index.html"
+    return FileResponse(index if index.is_file() else STATIC_DIR / "index.html")
+
+
+@app.get("/legacy", include_in_schema=False)
+async def legacy_index():
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.on_event("startup")

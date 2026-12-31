@@ -8,6 +8,7 @@ client = TestClient(app)
 PUBLIC = {
     ("GET", "/"),
     ("GET", "/health"),
+    ("GET", "/legacy"),
     ("POST", "/auth/register"),
     ("POST", "/auth/login"),
     ("GET", "/auth/github/login"),
