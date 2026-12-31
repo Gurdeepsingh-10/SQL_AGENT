@@ -1,5 +1,6 @@
 """Online backup of a local SQLite metadata database, using a distinct destination."""
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
@@ -14,7 +15,7 @@ def backup_sqlite(source: Path, destination: Path):
     fd, temp = tempfile.mkstemp(prefix=".sqlagent-", dir=destination.parent)
     os.close(fd)
     try:
-        with sqlite3.connect(source.as_uri() + "?mode=ro", uri=True) as original, sqlite3.connect(temp) as backup:
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original, closing(sqlite3.connect(temp)) as backup:
             original.backup(backup)
             if backup.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("Backup integrity check failed")
