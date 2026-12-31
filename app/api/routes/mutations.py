@@ -9,11 +9,11 @@ from app.api.deps import get_current_user
 from app.api.routes.workspace import _owned_connection, SQLRequest
 from app.config import settings
 from app.core.connection_manager import connection_manager
-from app.core.mutations import write_target, validate_mutation, execute_mutation, MAX_AFFECTED_ROWS
+from app.core.mutations import write_target, validate_mutation_plan, execute_mutation, MAX_AFFECTED_ROWS
 from app.core.sessions import digest, utc_now
 from app.database import get_db
 from app.models.user import User
-from app.models.workspace import WriteCredential, MutationApproval
+from app.models.workspace import WriteCredential, MutationApproval, AssistantTurn
 
 router = APIRouter(prefix="/mutations", tags=["Approved SQL writes"])
 
@@ -71,7 +71,7 @@ def revoke(connection_id: int, user: User = Depends(get_current_user), db: Sessi
 
 def _validated(sql, dialect, user):
     try:
-        return validate_mutation(sql, dialect, user.role == "admin")
+        return validate_mutation_plan(sql, dialect, user.role == "admin")
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from None
     except (ValueError, SqlglotError):
@@ -97,7 +97,7 @@ def preview(connection_id: int, request: SQLRequest, user: User = Depends(get_cu
                             expires_at=utc_now() + timedelta(minutes=2)))
     db.commit()
     return {"token": token, "sql": canonical, "risk": risk, "kind": kind, "expires_in": 120,
-            "warning": "Review exact SQL. Preview does not execute or estimate affected rows. DML over 1000 affected rows rolls back; DDL can alter or remove entire objects."}
+            "warning": "Review the exact change. This preview does not execute or estimate affected rows. Data changes affecting more than 1000 rows roll back as a unit; schema changes can alter or remove entire objects."}
 
 
 @router.post("/{connection_id}/execute")
@@ -130,7 +130,12 @@ def confirm(connection_id: int, request: Confirmation, user: User = Depends(get_
         raise HTTPException(422, "Mutation failed or commit outcome is uncertain. Inspect the target before retrying.") from None
     from app.core.distributed import invalidate_schema
     invalidate_schema(user.id, connection_id, connection.connection_url)
+    connection_manager.close_connection(connection_id)
     db.query(MutationApproval).filter_by(id=approval_id).update({"status": "committed", "affected_rows": result["affected_rows"]})
+    if db.query(AssistantTurn).filter_by(user_id=user.id, connection_id=connection_id, sql=sql, requires_confirmation=True).first():
+        db.add(AssistantTurn(user_id=user.id, connection_id=connection_id, question="Database change approved",
+                             reply="The reviewed change was committed successfully.", sql=sql, intent="APPROVED_CHANGE",
+                             success=True, row_count=result["affected_rows"], elapsed=0, provider_mode="approval"))
     db.commit()
     return result
 

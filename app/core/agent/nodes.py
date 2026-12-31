@@ -286,10 +286,13 @@ def generate_sql(state: AgentState) -> Dict[str, Any]:
         schema_context=schema_context,
         dialect=dialect,
         reasoning=reasoning,
-        last_sql_context=_get_last_sql_from_history(state.get("messages", [])),
+        last_sql_context=state.get("memory_context") or _get_last_sql_from_history(state.get("messages", [])),
     )
 
     sql_query = result.get("sql")
+    if result.get("clarification") and not sql_query:
+        return {"error": "AMBIGUOUS_REQUEST", "sql_query": None,
+                "messages": [AIMessage(content=str(result["clarification"])[:1000])]}
 
     if not sql_query:
         error_msg = result.get("error", "Failed to generate SQL")
@@ -342,6 +345,21 @@ def validate_sql(state: AgentState) -> Dict[str, Any]:
     engine = current_engine_cv.get()
     if not engine:
         return {"error": "Database engine not available in context"}
+
+    # A generated mutation is a proposal, never an execution. The separate
+    # mutation endpoint revalidates role, credentials, SQL and one-time approval.
+    risk, _ = classify_sql_risk(sql_query, engine.dialect.name)
+    if risk in {"CONFIRM", "DANGER"} or state.get("intent") == "TCL":
+        if state.get("intent") not in {"INSERT", "UPDATE", "DELETE", "DDL", "TCL"}:
+            return {"error": "A read request cannot propose database changes.", "sql_query": None}
+        from app.core.mutations import validate_mutation_plan
+        try:
+            canonical, _, _ = validate_mutation_plan(sql_query, engine.dialect.name, admin=True)
+        except Exception:
+            return {"error": "This database change is not supported by the write policy.", "sql_query": None}
+        return {"sql_query": canonical, "requires_re_reasoning": False,
+                "sql_requires_confirmation": True,
+                "messages": [AIMessage(content="I've prepared a database change for your review. Nothing has been modified.")]}
 
     # Use cached inspector + validator — avoids DB schema re-fetch on every call
     validator = _get_cached_validator(engine)
@@ -425,6 +443,9 @@ def execute_sql(state: AgentState) -> Dict[str, Any]:
     engine = current_engine_cv.get()
     if not engine:
         return {"error": "Database engine not available in context"}
+
+    if state.get("sql_requires_confirmation"):
+        return {"messages": [AIMessage(content="Review the proposed change before applying it. Nothing has been modified.")]}
 
     # Mutation execution is deliberately disabled until server-bound approval,
     # role authorization, and transaction handling are implemented.

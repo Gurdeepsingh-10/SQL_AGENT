@@ -11,6 +11,8 @@
   "dependencies": {
     "@codemirror/lang-sql": "^6.10.0",
     "@codemirror/theme-one-dark": "^6.1.2",
+    "@fontsource/chakra-petch": "^6.0.2",
+    "@fontsource/space-mono": "^6.0.2",
     "@uiw/react-codemirror": "^4.25.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

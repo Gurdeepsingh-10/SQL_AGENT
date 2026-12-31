@@ -66,7 +66,7 @@ def route_after_parse_intent(state: AgentState) -> str:
     if intent == "UNKNOWN" or confidence < 0.6:
         return "clarify_query"
 
-    if intent in {"QUERY", "INSERT", "UPDATE", "DELETE", "DDL"}:
+    if intent in {"QUERY", "INSERT", "UPDATE", "DELETE", "DDL", "TCL"}:
         return "generate_sql"
 
     return END

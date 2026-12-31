@@ -91,3 +91,22 @@ class PersonalLLMKey(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     provider = Column(String(20), nullable=False)
     encrypted_key = Column(Text, nullable=False)
+
+
+class AssistantTurn(Base):
+    """Connection-scoped conversation metadata; never stores result rows or API keys."""
+    __tablename__ = "assistant_turns"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    connection_id = Column(Integer, ForeignKey("user_connections.id", ondelete="CASCADE"), nullable=False, index=True)
+    question = Column(Text, nullable=False)
+    reply = Column(Text, nullable=False)
+    sql = Column(Text)
+    intent = Column(String(32))
+    success = Column(Boolean, nullable=False)
+    requires_confirmation = Column(Boolean, nullable=False, default=False)
+    risk = Column(String(16))
+    row_count = Column(Integer, nullable=False, default=0)
+    elapsed = Column(Float, nullable=False, default=0)
+    provider_mode = Column(String(16), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

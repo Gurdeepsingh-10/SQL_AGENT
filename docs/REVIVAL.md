@@ -3,7 +3,7 @@
 - Original remote master: 9164d91a5e40e0adf75914cd40fcadf2718ac810.
 - Working branch: revival/production-v2. Do not merge, deploy or modify the live database without review.
 - GitHub write access restored. The branch is synced by verified GitHub tree/commit operations; draft PR #4 is open.
-- Initial offline baseline: 71 passed, 3 failed, 2 strict xfailed. Final offline suite: 153 passing tests. React production build: passed; npm audit reported zero known vulnerabilities. The first Python dependency audit found issues in python-jose and ecdsa; replacing them with PyJWT and removing the unused vulnerable dependencies produced a clean second pip-audit scan. These scans are not a complete security assessment.
+- Initial offline baseline: 71 passed, 3 failed, 2 strict xfailed. Final offline suite before the assistant-first review: 154 passing tests. React production build: passed; npm audit reported zero known vulnerabilities. The first Python dependency audit found issues in python-jose and ecdsa; replacing them with PyJWT and removing the unused vulnerable dependencies produced a clean second pip-audit scan. These scans are not a complete security assessment.
 - No live production credentials, external LLM requests, OAuth sessions or user databases were used.
 
 ## Completed or partially delivered
@@ -13,7 +13,7 @@
 | Google and GitHub OAuth | Implemented; state, PKCE, nonce/Google signature and verified email tests with mocked providers. Real credentials/callbacks untested. |
 | Role-based access control | Admin/user roles enforced for system metrics and cache stats; operator-only assignment. Write privileges enforced: regular users filtered UPDATE/INSERT; administrators restricted DDL/DELETE. Scoped owner/editor/viewer teams on shared SQL libraries implemented. |
 | Security hardening | AST gate, read-only DB controls, row/byte/timeout caps, safe server-side sessions and CSRF, Argon2, encrypted connections, restricted destinations, pinned DNS, verified PostgreSQL TLS, escaped legacy UI and bounded auth throttling. Independent assessment, network enforcement and live integration tests pending. |
-| React frontend redesign | Buildable, same-origin CodeMirror editor and workspace. Browser visual smoke test blocked: browser binary unavailable and browser download denied. |
+| React frontend redesign | Buildable, same-origin CodeMirror editor and workspace. Prior GitHub Actions compose smoke included a successful browser run; current assistant-first version awaits its new CI result. |
 | Multi-LLM gateway and load balancing | Groq/Gemini priority fallback and optional round-robin, bounded requests, circuit cooldowns. Mocked tests and full agent graph with local SQLite pass. Live provider and quota tests pending. |
 | SQL operation support | Read-only SELECT/CTE/joins/set operations/aggregations/windows and EXPLAIN through AST and database guard; Separate opt-in write path supports INSERT, filtered UPDATE, admin DELETE and limited transactional DDL (CREATE/DROP TABLE/INDEX, ADD/RENAME and PostgreSQL TRUNCATE). Exact server-bound approval, separate write credentials and capped DML; batch, unsupported and administrative SQL refused. SQLite runtime-tested; PostgreSQL write integration pending. |
 | Multi-database adapters | PostgreSQL, opt-in MySQL/MariaDB with pinned TCP and verified TLS, local read-only SQLite and DuckDB. SQLite/DuckDB runtime-verified; remote engine integration pending. |
@@ -49,7 +49,7 @@
 | Background task queues | Persistent metadata DB queue with atomic claims, row/time bounds, cancellation, stale-running lease policy and separate worker. SQLite worker tested. |
 | Horizontal load balancing | Compose defines two APIs, shared Postgres metadata, Redis coordination, nginx least-connections proxy and worker. YAML validated; Docker smoke CI added, runtime verification pending. |
 | Automated security scanning | pip-audit and npm audit CI job configured; both run locally with zero known findings after the JWT dependency replacement. Bandit high-severity/high-confidence gate added: three non-security MD5 fingerprints replaced with SHA-256; no remaining high-severity findings in local scan. Medium/low findings and independent assessment remain. |
-| Comprehensive test suite | 153 tests passed offline; real PostgreSQL, provider OAuth, frontend browser and distributed infrastructure tests remain. |
+| Comprehensive test suite | 154 tests passed before the assistant-first changes; real PostgreSQL, provider OAuth, frontend browser and distributed infrastructure tests remain. |
 
 ## Release gates and next implementation order
 
@@ -61,3 +61,7 @@
 6. Stage-test scoped API keys/BYOK, local model integration, team roles, job scheduling and distributed infrastructure. Verify Compose smoke, operational limits, backup/restore and deploy only after review.
 
 This checkpoint is a functional pre-release workspace, not a complete production-ready product.
+
+## Assistant-first review
+
+See [PLAYGROUND_REVIEW.md](PLAYGROUND_REVIEW.md) for the new scoped conversation, legacy-theme workspace, metrics, key onboarding, safe transaction flow, and known limits.

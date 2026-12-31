@@ -25,6 +25,8 @@ def main():
             "DEBUG=false\n"
             f'LOCAL_SQLITE_DIRECTORY="{target_dir.as_posix()}"\n'
             "GROQ_API_KEY=\n"
+            "GROQ_MODEL=openai/gpt-oss-120b\n"
+            "GROQ_FAST_MODEL=openai/gpt-oss-20b\n"
             "GEMINI_API_KEY=\n"
         )
         with environment.open("x", encoding="utf-8") as file:

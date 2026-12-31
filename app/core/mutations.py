@@ -1,5 +1,7 @@
-"""Explicit opt-in, separate write connection and single-statement policy."""
+"""Explicit opt-in, separate write connection and bounded transaction policy."""
 import time
+import re
+import sqlglot
 from pathlib import Path
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
@@ -8,7 +10,7 @@ from sqlglot import exp
 from sqlglot.errors import ErrorLevel
 from app.config import settings
 from app.core.connection_manager import target_options, TargetPolicyError
-from app.core.sql_guard import _parse_one, _risk, _DIALECTS
+from app.core.sql_guard import _parse_one, _risk, _DIALECTS, MAX_SQL_LENGTH
 
 MAX_AFFECTED_ROWS = 1000
 
@@ -75,6 +77,33 @@ def validate_mutation(sql, dialect, admin):
     return canonical, risk, kind
 
 
+def _transaction_statements(sql, dialect):
+    if dialect not in {"sqlite", "postgresql"} or len(sql) > MAX_SQL_LENGTH:
+        raise ValueError("Unsupported transaction dialect or length")
+    if not re.match(r"^\s*BEGIN\s*;", sql, re.I) or not re.search(r";\s*COMMIT\s*;?\s*$", sql, re.I):
+        raise ValueError("Only an explicit BEGIN; ...; COMMIT; plan is supported")
+    statements = [s for s in sqlglot.parse(sql, read=_DIALECTS[dialect], error_level=ErrorLevel.RAISE) if s is not None]
+    if not (3 <= len(statements) <= 7 and isinstance(statements[0], exp.Transaction)
+            and isinstance(statements[-1], exp.Commit)):
+        raise ValueError("A transaction must contain one to five changes")
+    return statements[1:-1]
+
+
+def validate_mutation_plan(sql, dialect, admin):
+    """Allow ordinary single writes OR a short explicit atomic write plan."""
+    if not re.match(r"^\s*BEGIN\s*;", sql, re.I):
+        return validate_mutation(sql, dialect, admin)
+    plans = []
+    for stmt in _transaction_statements(sql, dialect):
+        # Re-run the same policy on every constituent statement. No SELECT,
+        # arbitrary transaction control, DCL, nested mutations or session state.
+        if not isinstance(stmt, (exp.Insert, exp.Update, exp.Delete)):
+            raise ValueError("Transaction plans currently support data changes only")
+        plans.append(validate_mutation(stmt.sql(dialect=_DIALECTS[dialect], unsupported_level=ErrorLevel.RAISE, comments=False), dialect, admin))
+    canonical = "BEGIN;\n" + ";\n".join(p[0] for p in plans) + ";\nCOMMIT;"
+    return canonical, "DANGER" if any(p[1] == "DANGER" for p in plans) else "CONFIRM", "Transaction"
+
+
 def execute_mutation(url, args, sql, kind):
     engine = create_engine(url, connect_args=args, poolclass=NullPool, hide_parameters=True)
     try:
@@ -93,11 +122,18 @@ def execute_mutation(url, args, sql, kind):
                         deadline = time.monotonic() + 10
                         raw.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                         conn.exec_driver_sql("BEGIN IMMEDIATE")
-                    result = conn.exec_driver_sql(sql)
-                    affected = result.rowcount
-                    result.close()
-                    if kind in {"Insert", "Update", "Delete"} and (affected < 0 or affected > MAX_AFFECTED_ROWS):
-                        raise ValueError("Affected row limit exceeded; transaction rolled back.")
+                    statements = [(sql, kind)]
+                    if kind == "Transaction":
+                        statements = [(stmt.sql(dialect=_DIALECTS[engine.dialect.name], comments=False), type(stmt).__name__)
+                                      for stmt in _transaction_statements(sql, engine.dialect.name)]
+                    affected = 0
+                    for statement, statement_kind in statements:
+                        result = conn.exec_driver_sql(statement)
+                        count = result.rowcount
+                        result.close()
+                        affected += max(0, count)
+                        if statement_kind in {"Insert", "Update", "Delete"} and (count < 0 or affected > MAX_AFFECTED_ROWS):
+                            raise ValueError("Affected row limit exceeded; transaction rolled back.")
                 return {"success": True, "affected_rows": max(0, affected), "status": "committed"}
             finally:
                 if raw is not None:

@@ -231,12 +231,12 @@ async def delete_connection(
     invalidate_schema(current_user.id, connection_id, connection.connection_url)
     connection_manager.close_connection(connection_id)
     
-    from app.models.workspace import WorkspaceHistory, SavedQuery, SavedQueryVersion, WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential
+    from app.models.workspace import WorkspaceHistory, SavedQuery, SavedQueryVersion, WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential, AssistantTurn
     saved_ids = db.query(SavedQuery.id).filter_by(connection_id=connection.id, user_id=current_user.id)
     db.query(SavedQueryVersion).filter(SavedQueryVersion.query_id.in_(saved_ids)).delete(synchronize_session=False)
     db.query(SavedQuery).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
     db.query(WorkspaceHistory).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
-    for model in (WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential):
+    for model in (WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential, AssistantTurn):
         db.query(model).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
     from app.models.jobs import QueryJob, ScheduledQuery
     for model in (QueryJob, ScheduledQuery):

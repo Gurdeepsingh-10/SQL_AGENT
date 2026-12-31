@@ -30,7 +30,7 @@ cd ..
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-Open http://127.0.0.1:8000 for the new React workspace (or /legacy for the original UI). API documentation: /docs.
+Open http://127.0.0.1:8000 for the assistant-first React workspace with the legacy visual theme (or /legacy for the original UI). API documentation: /docs. See [the Playground review guide](docs/PLAYGROUND_REVIEW.md).
 
 For a quick disposable local database instead of manually creating one, run `python setup.py` after installing dependencies and before building the frontend. It creates a new `.env` only if absent, and a separate local demo database without overwriting existing files.
 
@@ -39,7 +39,7 @@ For a quick disposable local database instead of manually creating one, run `pyt
 - Use a dedicated **read-only** database account. PostgreSQL must support certificate verification with a trusted public certificate. Only port 5432 is permitted by default; configure TARGET_POSTGRES_PORTS for other trusted TCP ports.
 - Public-host-only network policy is the default. Private networks are opt-in for trusted self-hosting. Do not enable private targets for a public deployment.
 - For a local SQLite target, create a separate directory containing only authorized read-only database files and set LOCAL_SQLITE_DIRECTORY to its absolute path. The application's own metadata database is refused.
-- The normal editor and Copilot are read-only. Separate SQL mutation credentials and a two-minute single-use approval workflow are available only if ENABLE_SQL_MUTATIONS=true. Regular users can insert and perform filtered updates; admin roles are required for supported destructive and DDL statements. Database-side least privilege is essential. Unsupported/batch/admin SQL remains blocked.
+- The normal editor is read-only; the default AI Playground can draft data and schema changes but cannot execute them without independent approval. Separate SQL mutation credentials and a two-minute single-use approval workflow are available only if ENABLE_SQL_MUTATIONS=true. Regular users can insert and perform filtered updates; admin roles are required for supported destructive and DDL statements. Database-side least privilege is essential. Explicit short atomic data-change transactions are supported; unrestricted scripts and administrative SQL remain blocked.
 - MySQL/MariaDB is opt-in via ENABLE_MYSQL_TARGETS and TLS-verified pinned sockets. DuckDB requires LOCAL_DUCKDB_DIRECTORY and uses a read-only connection with external access disabled.
 - Schema browsing is currently limited to the first 100 tables of the default schema. Query results are capped at 500 rows.
 
