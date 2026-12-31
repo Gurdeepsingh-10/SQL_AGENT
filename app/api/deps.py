@@ -31,6 +31,8 @@ def get_current_user(
         raise HTTPException(401, "Invalid authentication credentials", headers={"WWW-Authenticate": "Bearer"})
     if not user.is_active:
         raise HTTPException(403, "Inactive user account")
+    from app.core.request_budget import enforce_budget
+    enforce_budget(request, user)
     return user
 
 

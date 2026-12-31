@@ -82,3 +82,12 @@ def test_agent_graph_with_mocked_provider_and_real_read_only_db(client,tmp_path,
     assert response.status_code==200,response.text
     data=response.json()
     assert data["success"] and data["results"]==[{"id":1,"label":"alpha"},{"id":2,"label":"beta"}],data
+
+
+def test_gateway_bounds_provider_response(monkeypatch):
+    configured(monkeypatch)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    gateway = LLMGateway(lambda: httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, content=b"x" * 600000))))
+    with pytest.raises(LLMUnavailable):
+        gateway.complete("groq-primary", [{"content": "test"}])

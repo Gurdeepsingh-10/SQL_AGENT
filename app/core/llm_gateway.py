@@ -10,6 +10,7 @@ from hashlib import sha256
 from cachetools import TTLCache
 from threading import RLock
 import time
+import json
 
 import httpx
 from app.config import settings
@@ -91,16 +92,24 @@ class LLMGateway:
             selected = (provider.fast_model or provider.primary_model) if fast else provider.primary_model
             try:
                 with self._client_factory() as client:
-                    response = client.post(provider.url, headers={"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {},
+                    with client.stream("POST", provider.url, headers={"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {},
                         json={"model": selected, "messages": messages, "temperature": temperature,
-                              "max_tokens": max_tokens})
-                status = response.status_code
-                if status >= 400:
+                              "max_tokens": max_tokens}) as response:
+                        status = response.status_code
+                        headers = response.headers
+                        body = bytearray()
+                        if 200 <= status < 300:
+                            deadline = self._clock() + 25
+                            for chunk in response.iter_bytes():
+                                if len(body) + len(chunk) > 512_000 or self._clock() > deadline:
+                                    raise ValueError("AI response exceeds budget")
+                                body.extend(chunk)
+                if status < 200 or status >= 300:
                     # Rate limits, upstream outages and invalid server credentials
                     # isolate the affected provider instead of retrying it blindly.
                     if status == 429:
                         try:
-                            cooldown = min(120, max(5, float(response.headers.get("Retry-After", "30"))))
+                            cooldown = min(120, max(5, float(headers.get("Retry-After", "30"))))
                         except ValueError:
                             cooldown = 30
                     else:
@@ -109,7 +118,7 @@ class LLMGateway:
                     self._cooldown(provider.circuit_key, cooldown)
                     logger.warning("LLM provider %s rejected request (status=%s)", provider.name, status)
                     continue
-                content = response.json()["choices"][0]["message"]["content"]
+                content = json.loads(body)["choices"][0]["message"]["content"]
                 if not isinstance(content, str) or not content.strip():
                     self._cooldown(provider.circuit_key, 10)
                     continue

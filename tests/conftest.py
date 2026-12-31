@@ -146,6 +146,8 @@ def client(tmp_path):
 
     from app.core.middleware import _auth_attempts
     _auth_attempts.clear()
+    from app.core.request_budget import _local
+    _local.clear()
     app.dependency_overrides[get_db] = override_get_db
     try:
         with TestClient(app) as test_client:
