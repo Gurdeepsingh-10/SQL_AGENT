@@ -10,7 +10,9 @@ class CompressedStaticFiles(StaticFiles):
         response = await super().get_response(path, scope)
         if not isinstance(response, FileResponse) or response.status_code != 200:
             return response
-        if not path.startswith("assets/") or Path(path).suffix not in {".js", ".css", ".svg", ".json"}:
+        # Starlette normalizes URL paths with the host OS separator.
+        relative = Path(path)
+        if not relative.parts or relative.parts[0] != "assets" or relative.suffix not in {".js", ".css", ".svg", ".json"}:
             return response
         headers = Headers(scope=scope)
         response.headers["Vary"] = "Accept-Encoding"
