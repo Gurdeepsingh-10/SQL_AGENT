@@ -33,6 +33,12 @@ async def log_requests_middleware(request: Request, call_next):
     # Add custom header with processing time
     response.headers["X-Process-Time"] = str(process_time)
     
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.url.path.startswith(("/auth", "/agent", "/connections", "/dashboard", "/workspace")):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -43,14 +49,14 @@ async def error_handler_middleware(request: Request, call_next):
     try:
         return await call_next(request)
     except Exception as exc:
-        logger.error(f"Unhandled exception: {str(exc)}", exc_info=True)
+        logger.error("Unhandled exception (%s)", type(exc).__name__)
         
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
                 "success": False,
                 "message": "An internal error occurred",
-                "error": str(exc) if settings.DEBUG else "Internal server error"
+                "error": "Internal server error"
             }
         )
 

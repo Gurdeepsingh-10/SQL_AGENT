@@ -574,7 +574,8 @@ class SchemaInspector:
     def _get_row_count(self, table_name: str) -> int:
         try:
             with self.engine.connect() as conn:
-                result = conn.execute(text(f"SELECT COUNT(*) FROM {table_name}"))
+                quoted = self.engine.dialect.identifier_preparer.quote_identifier(table_name)
+                result = conn.execute(text(f"SELECT COUNT(*) FROM {quoted}"))
                 return result.scalar() or 0
         except Exception as e:
             logger.warning(f"[SchemaInspector] Row count failed for {table_name}: {e}")

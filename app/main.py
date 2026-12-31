@@ -32,7 +32,7 @@ logger = get_logger(__name__)
 app = FastAPI(
     title=settings.APP_NAME,
     description="AI-powered SQL Agent that enables non-technical users to interact with databases using natural language",
-    version="1.0.0",
+    version="2.0.0-dev",
     docs_url="/docs",
     redoc_url="/redoc"
 )
@@ -84,7 +84,7 @@ async def startup_event():
             conn.execute(text("SELECT 1"))
         logger.info("Database connection pool warmed up")
     except Exception as e:
-        logger.error(f"Error warming up db pool: {str(e)}")
+        logger.warning("Internal database warmup failed (%s)", type(e).__name__)
     
     # Log configuration
     logger.info(f"Database URL: {redact_database_url(settings.DATABASE_URL)}")
@@ -110,7 +110,7 @@ async def shutdown_event():
         engine.dispose()
         logger.info("Database engines disposed")
     except Exception as e:
-        logger.error(f"Error during shutdown cleanup: {str(e)}")
+        logger.warning("Engine cleanup failed (%s)", type(e).__name__)
 
 
     return {
@@ -127,10 +127,18 @@ async def health_check():
     """
     Health check endpoint.
     """
-    return {
-        "status": "healthy",
-        "database": "connected"
-    }
+    from app.database import engine
+    from starlette.concurrency import run_in_threadpool
+
+    def check_database():
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+    try:
+        await run_in_threadpool(check_database)
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unhealthy", "database": "unavailable"})
+    return {"status": "healthy", "database": "connected"}
 
 
 if __name__ == "__main__":

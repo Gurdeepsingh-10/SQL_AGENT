@@ -76,12 +76,12 @@ def test_safe_defaults(monkeypatch):
     assert s.ENABLE_DDL_OPERATIONS is False
 
 
-def test_no_hardcoded_model_defaults(monkeypatch):
+def test_model_defaults_match_release_configuration(monkeypatch):
     monkeypatch.delenv("GROQ_MODEL", raising=False)
     monkeypatch.delenv("GROQ_FAST_MODEL", raising=False)
     s = make_settings()
-    assert s.GROQ_MODEL == ""
-    assert s.GROQ_FAST_MODEL == ""
+    assert s.GROQ_MODEL == "openai/gpt-oss-120b"
+    assert s.GROQ_FAST_MODEL == "openai/gpt-oss-20b"
 
 
 def test_remote_postgres_gets_sslmode_require():

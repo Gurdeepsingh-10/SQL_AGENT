@@ -3,6 +3,7 @@ Logging configuration for the application.
 """
 
 import logging
+from logging.handlers import RotatingFileHandler
 import sys
 from pathlib import Path
 
@@ -22,7 +23,7 @@ console_handler = logging.StreamHandler(sys.stdout)
 console_handler.setFormatter(formatter)
 
 # File handler
-file_handler = logging.FileHandler(log_dir / "sql_agent.log")
+file_handler = RotatingFileHandler(log_dir / "sql_agent.log", maxBytes=2_000_000, backupCount=3)
 file_handler.setFormatter(formatter)
 
 # Create logger

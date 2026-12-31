@@ -105,6 +105,11 @@ class Settings(BaseSettings):
                     )
         return url.render_as_string(hide_password=False) if url.get_backend_name() == "postgresql" else v
     
+    # Destination policy (private networks and local files are opt-in only).
+    ALLOW_PRIVATE_TARGET_DATABASES: bool = False
+    LOCAL_SQLITE_DIRECTORY: str = ""
+    TARGET_POSTGRES_PORTS: str = "5432"
+
     # SQL Agent Settings
     MAX_QUERY_COMPLEXITY: int = 100
     QUERY_TIMEOUT_SECONDS: int = 30

@@ -41,7 +41,7 @@ async def process_query(
     query_text = request.query
     connection_id = request.connection_id
     
-    logger.info(f"Processing query from user {current_user.email}: {query_text}")
+    logger.info("Processing query for user %s", current_user.id)
     
     # Get target database connection
     target_connection = None
@@ -83,11 +83,11 @@ async def process_query(
         target_connection.last_used_at = datetime.utcnow()
         db.commit()
     except Exception as e:
-        logger.error(f"Failed to connect to target database: {str(e)}")
+        logger.warning("Failed to connect to target database: %s", type(e).__name__)
         return AgentQueryResponse(
             success=False,
             message="Failed to connect to target database",
-            error=str(e)
+            error="Target operation failed"
         )
     
     # Initialize history record
@@ -162,7 +162,7 @@ async def process_query(
             "sql_query": None,
             "sql_results": None,
             "sql_requires_confirmation": False,
-            "confirmed": request.confirmed,  # User-approved DDL/DML execution
+            "confirmed": False,  # Legacy client booleans never authorize mutations
 
             # Reset validation fields
             "schema_errors": {},
@@ -200,7 +200,7 @@ async def process_query(
         )
 
         # Record successful patterns in long-term memory
-        if not error and sql_query:
+        if not error and sql_query and not result_state.get("sql_requires_confirmation") and sql_results is not None:
             memory_manager.record_successful_pattern(
                 user_id=current_user.id,
                 query=query_text,
@@ -270,11 +270,11 @@ async def process_query(
         )
 
     except Exception as e:
-        logger.error(f"Error processing query: {str(e)}", exc_info=True)
+        logger.error("Error processing query: %s", type(e).__name__)
 
         execution_time = time.time() - start_time
         history.success = False
-        history.error_message = str(e)
+        history.error_message = "Query processing failed"
         history.execution_time = execution_time
         db.add(history)
         db.commit()
@@ -282,7 +282,7 @@ async def process_query(
         return AgentQueryResponse(
             success=False,
             message="An error occurred while processing your query.",
-            error=str(e),
+            error="Target operation failed",
             execution_time=execution_time
         )
     finally:

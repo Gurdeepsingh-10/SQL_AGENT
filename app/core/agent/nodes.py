@@ -25,7 +25,7 @@ from app.core.agent.executor import SQLExecutor
 from app.core.agent.schema_inspector import SchemaInspector, _get_dialect
 from app.core.agent.memory_manager import memory_manager
 from app.core.agent.context_pruner import context_pruner
-from app.core.sql_guard import classify_sql_risk, inject_row_limit
+from app.core.sql_guard import classify_sql_risk
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -346,10 +346,10 @@ def validate_sql(state: AgentState) -> Dict[str, Any]:
     # Use cached inspector + validator — avoids DB schema re-fetch on every call
     validator = _get_cached_validator(engine)
 
-    validation = validator.validate(sql_query, state.get("intent"))
+    validation = validator.validate(sql_query, state.get("intent"), dialect=engine.dialect.name)
 
-    is_valid = validation.get("is_valid", True)
-    is_safe = validation.get("is_safe", True)
+    is_valid = validation.get("is_valid", False)
+    is_safe = validation.get("is_safe", False)
     errors = validation.get("errors", [])
     warnings = validation.get("warnings", [])
     schema_errors = validation.get("schema_errors", {})
@@ -426,32 +426,12 @@ def execute_sql(state: AgentState) -> Dict[str, Any]:
     if not engine:
         return {"error": "Database engine not available in context"}
 
-    # ── Two-step confirmation gate ───────────────────────────────────────
-    confirmed = state.get("confirmed", False)
-    risk, risk_msg = classify_sql_risk(sql_query)
-
-    if risk == "BLOCKED":
-        return {"error": risk_msg, "messages": [AIMessage(content=risk_msg)]}
-
-    if risk in ("CONFIRM", "DANGER") and not confirmed:
-        # Pause and ask user to confirm before touching the DB
-        logger.info(f"[execute_sql] Pausing for user confirmation ({risk}): {sql_query[:80]}")
-        return {
-            "sql_requires_confirmation": True,
-            "sql_query": sql_query,
-            "messages": [
-                AIMessage(
-                    content=(
-                        f"{risk_msg}\n\n"
-                        f"```sql\n{sql_query}\n```\n\n"
-                        "Reply **confirm** to execute, or ask something else to cancel."
-                    )
-                )
-            ],
-        }
-
-    # ── Row-cap injection (prevents SELECT * blowups) ─────────────────────────
-    sql_query = inject_row_limit(sql_query)
+    # Mutation execution is deliberately disabled until server-bound approval,
+    # role authorization, and transaction handling are implemented.
+    risk, risk_msg = classify_sql_risk(sql_query, engine.dialect.name)
+    if risk != "SAFE":
+        message = risk_msg if risk == "BLOCKED" else "Data modifications are disabled during the security upgrade."
+        return {"error": message, "sql_requires_confirmation": False, "messages": [AIMessage(content=message)]}
 
     # Reuse executor (stateless — safe to cache per engine)
     executor = SQLExecutor(engine)
@@ -501,15 +481,6 @@ def execute_sql(state: AgentState) -> Dict[str, Any]:
                     # accurate row counts after DML.
                     _inspector_cache[key].clear_row_count_cache()
                 logger.info(f"[execute_sql] {intent} — schema cache busted, row counts will refresh")
-
-    # Record successful pattern in long-term memory
-    if connection_id:
-        memory_manager.record_successful_pattern(
-            user_id=0,  # Will be enriched in route handler
-            query=state.get("resolved_query") or state["query"],
-            sql=sql_query,
-            intent=intent,
-        )
 
     return {
         "sql_results": result.get("data"),

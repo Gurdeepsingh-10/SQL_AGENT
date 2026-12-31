@@ -168,8 +168,8 @@ async def get_db_telemetry(
         }
 
     except Exception as e:
-        logger.error(f"DB telemetry error: {e}")
-        return {"success": False, "error": str(e)}
+        logger.warning("DB telemetry unavailable (%s)", type(e).__name__)
+        return {"success": False, "error": "Database telemetry unavailable"}
 
 
 # ── Agent Telemetry ───────────────────────────────────────────────────────────
@@ -202,7 +202,7 @@ async def get_agent_telemetry(
     total_queries = len(recent_queries)
 
     # Fetch LangSmith data up front — needed for cost metrics below
-    langsmith_stats = _get_langsmith_token_stats()
+    langsmith_stats = {"configured": False, "total_tokens": None, "total_cost_usd": None}
 
     if total_queries == 0:
         return {
@@ -229,7 +229,7 @@ async def get_agent_telemetry(
     valid_latencies = [q.execution_time for q in recent_queries if q.execution_time is not None]
     avg_latency = sum(valid_latencies) / len(valid_latencies) if valid_latencies else 0.0
     peak_latency = max(valid_latencies) if valid_latencies else 0.0
-    avg_tokens_per_query = round(langsmith_stats.get("total_tokens", 0) / total_queries, 1) if total_queries else 0
+    avg_tokens_per_query = round((langsmith_stats.get("total_tokens") or 0) / total_queries, 1) if total_queries else 0
 
     # Estimated cost (Llama-3 70B on Groq: ~$0.0009 / 1k tokens)
     total_tokens = langsmith_stats.get("total_tokens") or 0

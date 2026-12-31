@@ -27,10 +27,18 @@ def _depends_on(dependant, target):
     return False
 
 
-def test_every_api_route_requires_auth_or_is_allowlisted():
-    non_public_count = 0
+def _api_routes():
     for route in app.routes:
         if isinstance(route, APIRoute):
+            yield route
+        elif hasattr(route, 'effective_route_contexts'):
+            yield from (context for context in route.effective_route_contexts() if hasattr(context, 'dependant'))
+
+
+def test_every_api_route_requires_auth_or_is_allowlisted():
+    non_public_count = 0
+    for route in _api_routes():
+        if hasattr(route, 'dependant'):
             for method in route.methods:
                 if method in {"HEAD", "OPTIONS"}:
                     continue
@@ -45,8 +53,8 @@ def test_every_api_route_requires_auth_or_is_allowlisted():
 
 def test_public_allowlist_has_no_stale_entries():
     existing_routes = set()
-    for route in app.routes:
-        if isinstance(route, APIRoute):
+    for route in _api_routes():
+        if hasattr(route, 'dependant'):
             for method in route.methods:
                 if method not in {"HEAD", "OPTIONS"}:
                     existing_routes.add((method, route.path))

@@ -16,6 +16,7 @@ import re
 import sqlparse
 from typing import TYPE_CHECKING, Dict, Any, List, Optional, Set
 from app.config import settings
+from app.core.sql_guard import classify_sql_risk
 from app.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -87,7 +88,7 @@ class SQLValidator:
     # Primary validation entry point
     # ------------------------------------------------------------------
 
-    def validate(self, sql: str, intent: Optional[str] = None) -> Dict[str, Any]:
+    def validate(self, sql: str, intent: Optional[str] = None, dialect: str = "postgresql") -> Dict[str, Any]:
         """
         Comprehensive validation pipeline.
 
@@ -106,6 +107,10 @@ class SQLValidator:
         warnings: List[str] = []
         schema_errors: Dict[str, Any] = {}
         requires_re_reasoning = False
+
+        risk, risk_message = classify_sql_risk(sql, dialect)
+        if risk == "BLOCKED":
+            errors.append(risk_message or "SQL blocked by safety policy.")
 
         # 1. Always-blocked keywords
         always_blocked = self._check_always_blocked(sql)
@@ -132,6 +137,8 @@ class SQLValidator:
             schema_check = self._strict_schema_check(sql)
             schema_errors = schema_check
             if not schema_check["valid"]:
+                if schema_check.get("check_failed"):
+                    errors.append("Could not verify the database schema.")
                 missing_tables = schema_check.get("missing_tables", [])
                 missing_cols = schema_check.get("missing_columns", {})
                 suggestions = schema_check.get("suggestions", {})
@@ -176,13 +183,15 @@ class SQLValidator:
         if gb_check["has_issues"]:
             warnings.extend(gb_check["issues"])
 
-        sanitized = self.sanitize_sql(sql)
+        sanitized = sql.strip()
 
         is_valid = len(errors) == 0
         is_safe = (
             always_blocked["is_safe"]
             and inj["is_safe"]
             and perm["allowed"]
+            and risk != "BLOCKED"
+            and syn["is_valid"]
         )
 
         return {
@@ -273,20 +282,14 @@ class SQLValidator:
                 if s.get_type() is not None and str(s).strip().rstrip(";").strip()
             ]
 
-            if len(non_empty) > 1:
-                # Check if all statements are INSERTs — we allow multiple INSERTs for batch loading
-                all_inserts = all(s.get_type() == 'INSERT' for s in non_empty)
-                if not all_inserts:
-                    return {
-                        "is_valid": False,
-                        "message": "Multiple SQL statements detected — only single statements or multiple INSERTs allowed",
-                    }
+            if len(non_empty) != 1:
+                return {"is_valid": False, "message": "Exactly one SQL statement is required"}
 
             return {"is_valid": True, "message": "Syntax valid"}
 
         except Exception as e:
-            logger.error(f"[SQLValidator] Syntax error: {e}")
-            return {"is_valid": False, "message": f"Syntax error: {e}"}
+            logger.warning("[SQLValidator] SQL syntax validation failed")
+            return {"is_valid": False, "message": "SQL syntax validation failed"}
 
     # ------------------------------------------------------------------
     # Strict schema cross-checking
@@ -307,9 +310,10 @@ class SQLValidator:
             return result
 
         except Exception as e:
-            logger.warning(f"[SQLValidator] Schema check error: {e}")
+            logger.warning("[SQLValidator] Schema check failed")
             return {
-                "valid": True,
+                "valid": False,
+                "check_failed": True,
                 "missing_tables": [],
                 "missing_columns": {},
                 "suggestions": {},

@@ -3,12 +3,30 @@ import sys
 import shutil
 import secrets
 import tempfile
+import socket
 from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 
 # Stop app/config.py from loading the real .env during tests;
 # this must happen before any app.* import so load_dotenv() is a no-op.
+# Ignore host proxy configuration (tests must never reach external services).
+for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    os.environ.pop(key, None)
+
+_ORIGINAL_CONNECT = socket.socket.connect
+_ORIGINAL_CONNECT_EX = socket.socket.connect_ex
+
+def _guard_network(connect):
+    def guarded(sock, address):
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
+            raise AssertionError("External network access is disabled in tests")
+        return connect(sock, address)
+    return guarded
+
+socket.socket.connect = _guard_network(_ORIGINAL_CONNECT)
+socket.socket.connect_ex = _guard_network(_ORIGINAL_CONNECT_EX)
+
 import dotenv
 dotenv.load_dotenv = lambda *args, **kwargs: False
 
@@ -32,6 +50,9 @@ os.environ["LANGSMITH_PROJECT"] = "sqlagent-tests"
 os.environ["APP_NAME"] = "AI SQL Agent"
 os.environ["DEBUG"] = "false"
 os.environ["ALLOWED_ORIGINS"] = "http://localhost:8000"
+os.environ["ALLOW_PRIVATE_TARGET_DATABASES"] = "false"
+os.environ["LOCAL_SQLITE_DIRECTORY"] = ""
+os.environ["TARGET_POSTGRES_PORTS"] = "5432"
 os.environ["MAX_QUERY_COMPLEXITY"] = "100"
 os.environ["QUERY_TIMEOUT_SECONDS"] = "30"
 os.environ["ENABLE_WRITE_OPERATIONS"] = "false"
@@ -55,6 +76,8 @@ def valid_fernet_key() -> str:
 def pytest_sessionfinish(session, exitstatus):
     if "app.database" in sys.modules:
         sys.modules["app.database"].engine.dispose()
+    socket.socket.connect = _ORIGINAL_CONNECT
+    socket.socket.connect_ex = _ORIGINAL_CONNECT_EX
     shutil.rmtree(_TEST_TEMP_DIR, ignore_errors=True)
 
 
@@ -83,7 +106,8 @@ def client(tmp_path):
 
     app.dependency_overrides[get_db] = override_get_db
     try:
-        yield TestClient(app)
+        with TestClient(app) as test_client:
+            yield test_client
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()

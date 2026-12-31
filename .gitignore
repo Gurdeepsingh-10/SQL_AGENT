@@ -58,4 +58,5 @@ logs/
 Thumbs.db
 
 # venv
-venv 
+venv
+.venv/
