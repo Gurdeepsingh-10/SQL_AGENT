@@ -24,8 +24,13 @@ def main():
         assert call("/health")["status"] == "healthy"
         return (time.perf_counter() - started) * 1000
     with ThreadPoolExecutor(max_workers=6) as pool:
-        durations = list(pool.map(measure, range(60)))
-    print("Disposable Compose health-request p95: %.2f ms (60 requests, 6 workers)" %
+        durations = []
+        # The gateway permits 10 requests/s with a bounded burst. Pace six
+        # concurrent requests per second; this is latency, not a flood test.
+        for batch in range(10):
+            durations.extend(pool.map(measure, range(batch * 6, (batch + 1) * 6)))
+            time.sleep(1)
+    print("Disposable Compose health-request p95: %.2f ms (60 requests, 6 workers, 6 requests/s)" %
           statistics.quantiles(durations, n=100, method="inclusive")[94])
     account = {"username": "smoketest", "email": "smoke@example.com", "password": "disposable-smoke-password"}
     call("/auth/register", account)

@@ -80,6 +80,8 @@ services:
     depends_on:
       metadata:
         condition: service_healthy
+      api1:
+        condition: service_healthy
     networks: [backend]
     restart: unless-stopped
   gateway:
