@@ -15,7 +15,7 @@ test('register, connect, execute, view analytics and sign out', async ({page})=>
   await page.getByLabel('Connection URL',{exact:true}).fill(process.env.SQL_AGENT_TEST_DB_URL||'sqlite:////ci-data/demo.db');
   await page.getByRole('button',{name:'Save connection',exact:true}).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();
-  await expect(page.getByRole('button',{name:/items/})).toBeVisible();
+  await expect(page.locator('.table-tree').getByRole('button',{name:/items/})).toBeVisible();
   await expect(page.getByRole('heading',{name:'CI dataset',exact:true})).toBeVisible();
   await expect(page.getByText('Connect an AI model to start chatting.')).toBeVisible();
   await page.getByRole('button',{name:'Add my API key',exact:true}).click();
