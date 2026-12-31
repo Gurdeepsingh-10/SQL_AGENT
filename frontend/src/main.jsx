@@ -15,10 +15,11 @@ import './legacy-theme.css';
 import Assistant from './Assistant.jsx';
 import Overview from './Overview.jsx';
 import Analytics, {RelationshipGraph, ResultChart} from './Analytics.jsx';
-import {BarChart3,ShieldAlert,Users,Clock,Activity,Sun,Moon} from 'lucide-react';
+import {BarChart3,ShieldAlert,Users,Clock,Activity,Sun,Moon,Settings2} from 'lucide-react';
 import Writes from './Writes.jsx';
 import Providers from './Providers.jsx';
-import Collaboration from './Collaboration.jsx';
+import Rooms from './Rooms.jsx';
+import Settings from './Settings.jsx';
 import Jobs from './Jobs.jsx';
 
 // The React workspace uses server-side HttpOnly cookies. Bearer tokens are
@@ -27,11 +28,14 @@ sessionStorage.removeItem('sql_agent_token');
 localStorage.removeItem('sql_agent_token');
 const csrfToken=()=>document.cookie.split('; ').find(c=>c.startsWith('sql_agent_csrf='))?.split('=')[1]||'';
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    credentials:'same-origin',
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),path.startsWith('/agent/')?180000:45000);
+  let response;
+  try { response = await fetch(path, {
+    credentials:'same-origin', signal:controller.signal,
     ...options,
     headers: { ...(options.body ? {'Content-Type': 'application/json'} : {}), 'X-CSRF-Token':csrfToken(), ...options.headers },
-  });
+  }); } catch(e) { if(e.name==='AbortError') throw new Error('Request timed out. Check the outcome before retrying any change.'); throw e; } finally {clearTimeout(timeout)}
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -99,12 +103,18 @@ function ConnectDialog({onClose,onCreated}) {
   </form></section></div>
 }
 
+const TablePreferences=React.createContext(25);
 function DataTable({rows=[],columns}) {
+  const preferred=React.useContext(TablePreferences);
+  const [page,setPage]=useState(0),[size,setSize]=useState(preferred);
+  useEffect(()=>{setSize(preferred);setPage(0)},[preferred]);
+  useEffect(()=>setPage(0),[rows]);
+  const pages=Math.max(1,Math.ceil(rows.length/size)), current=Math.min(page,pages-1);
   const keys=columns?.length?columns:Object.keys(rows[0]||{});
   if (!keys.length) return <div className="empty"><Table2 size={26}/><h3>No results yet</h3><p>Execute a query to see your results here.</p></div>;
-  return <div className="table-scroll"><table><thead><tr><th className="row-num">#</th>{keys.map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>
-    {rows.map((row,i)=><tr key={i}><td className="row-num">{i+1}</td>{keys.map(k=><td key={k} title={row[k]===null?'NULL':String(row[k])}>{row[k]===null?<em>NULL</em>:typeof row[k]==='object'?JSON.stringify(row[k]):String(row[k]??'')}</td>)}</tr>)}
-  </tbody></table>{!rows.length && <p className="table-empty">Query completed without matching rows.</p>}</div>;
+  return <><div className="table-scroll"><table><thead><tr><th className="row-num">#</th>{keys.map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>
+    {rows.slice(current*size,(current+1)*size).map((row,i)=><tr key={current*size+i}><td className="row-num">{current*size+i+1}</td>{keys.map(k=><td key={k} title={row[k]===null?'NULL':String(row[k])}>{row[k]===null?<em>NULL</em>:typeof row[k]==='object'?JSON.stringify(row[k]):String(row[k]??'')}</td>)}</tr>)}
+  </tbody></table>{!rows.length && <p className="table-empty">Query completed without matching rows.</p>}</div>{rows.length>0&&<div className="table-pagination"><span>{current*size+1}–{Math.min(rows.length,(current+1)*size)} of {rows.length} returned rows</span><label>Rows <select aria-label="Rows per page" value={size} onChange={e=>{setSize(Number(e.target.value));setPage(0)}}>{[10,25,50,100].map(n=><option key={n}>{n}</option>)}</select></label><button disabled={!current} onClick={()=>setPage(current-1)}>Previous</button><button disabled={current+1>=pages} onClick={()=>setPage(current+1)}>Next</button></div>}</>;
 }
 
 function exportCsv(rows, columns) {
@@ -118,19 +128,26 @@ function exportCsv(rows, columns) {
   const a=document.createElement('a');a.href=url;a.download='sql-agent-results.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function Workspace({user,onLogout}) {
-  const [providerMode,setProviderMode]=useState('server');
+  const [providerMode,setProviderMode]=useState('server'),[profile,setProfile]=useState(null);
+  const displayName=profile?.display_name||profile?.username||user.username;
   const [connections,setConnections]=useState([]), [active,setActive]=useState(null), [connectOpen,setConnectOpen]=useState(false);
   const [schema,setSchema]=useState(null),[schemaLoading,setSchemaLoading]=useState(false),[search,setSearch]=useState(''),[expanded,setExpanded]=useState({});
   const [sqlText,setSqlText]=useState('SELECT 1 AS result;'),[result,setResult]=useState(null),[plan,setPlan]=useState(null);
-  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[tab,setTab]=useState('Results'),[view,setView]=useState('copilot');
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[tab,setTab]=useState('Results'),[view,setView]=useState(()=>location.hash.startsWith('#room-invite=')?'rooms':'copilot');
   const [history,setHistory]=useState([]),[saved,setSaved]=useState([]),[selectedSaved,setSelectedSaved]=useState(null),[saveName,setSaveName]=useState(''),[saveOpen,setSaveOpen]=useState(false);
   const [versions,setVersions]=useState([]),[sidebar,setSidebar]=useState(window.innerWidth > 650);
   const [prefill,setPrefill]=useState('');
   const [analysisQuery,setAnalysisQuery]=useState(null);
   const [theme,setTheme]=useState(()=>localStorage.getItem('sql-agent-theme')||'light');
   useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('sql-agent-theme',theme)},[theme]);
+  const [debouncedSearch,setDebouncedSearch]=useState('');
+  useEffect(()=>{const timer=setTimeout(()=>setDebouncedSearch(search),200);return()=>clearTimeout(timer)},[search]);
+  function updateProfile(p){setProfile(p);setTheme(p.theme);setProviderMode(p.provider_mode)}
+  useEffect(()=>{api('/settings/profile').then(updateProfile).catch(()=>{})},[]);
   const askAbout=message=>{setPrefill(message);setView('copilot')};
   const activeRef=useRef(active);activeRef.current=active;
+  const pendingReview=useRef(null);
+  function reviewRoomChange(cid,query){if(cid===active){setSqlText(query);setView('writes')}else{pendingReview.current={cid,query};setActive(cid);setView('writes')}}
   const base=active?'/workspace/'+active:'';
   const current=connections.find(c=>c.id===active);
   async function loadConnections(preferred) {
@@ -150,6 +167,7 @@ function Workspace({user,onLogout}) {
   useEffect(()=>{
     setSchema(null);setExpanded({});setResult(null);setPlan(null);setHistory([]);setSaved([]);setSelectedSaved(null);setVersions([]);setPrefill('');setAnalysisQuery(null);setSqlText('SELECT 1 AS result;');setError('');setTab('Results');
     if(active){loadSchema(active);refreshLists(active)}
+    if(pendingReview.current?.cid===active){setSqlText(pendingReview.current.query);pendingReview.current=null}
   },[active]);
   const editorExtensions=useMemo(()=>[sql({dialect:schema?.dialect==='sqlite'?SQLite:schema?.dialect==='mysql'?MySQL:PostgreSQL,schema:Object.fromEntries((schema?.tables||[]).map(t=>[t.name,t.columns.map(c=>c.name)]))})],[schema]);
   async function execute(explain=false) {
@@ -176,25 +194,25 @@ function Workspace({user,onLogout}) {
     openSaved(query);setTab('Versions');
     try{setVersions(await api(base+'/saved/'+query.id+'/versions'))}catch(e){setError(e.message)}
   }
-  const tables=(schema?.tables||[]).filter(t=>t.name.toLowerCase().includes(search.toLowerCase())||t.columns.some(c=>c.name.toLowerCase().includes(search.toLowerCase())));
+  const tables=(schema?.tables||[]).filter(t=>t.name.toLowerCase().includes(debouncedSearch.toLowerCase())||t.columns.some(c=>c.name.toLowerCase().includes(debouncedSearch.toLowerCase())));
   const relations=(schema?.tables||[]).flatMap(t=>t.foreign_keys.map(f=>({...f,source:t.name})));
-  return <div className="app-shell" onKeyDownCapture={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&view==='editor'){e.preventDefault();execute()}}}>
-    <header className="topbar"><Brand/><nav className="legacy-nav" aria-label="Main navigation"><button className={view==='copilot'?'current':''} onClick={()=>setView('copilot')}>playground</button><button className={view==='dashboard'?'current':''} onClick={()=>setView('dashboard')}>dashboard</button><button className={view==='relations'?'current':''} onClick={()=>setView('relations')}>visualizer</button><button className={view==='analytics'?'current':''} onClick={()=>setView('analytics')}>analytics</button></nav><div className="topbar-right"><IconButton icon={theme==='dark'?Sun:Moon} className="icon-button" aria-label="Toggle theme" onClick={()=>setTheme(theme==='dark'?'light':'dark')}/><span className="avatar">{user.username?.[0]?.toUpperCase()||'U'}</span><span className="username">{user.username}{user.role==='admin'?' · Admin':''}</span><IconButton icon={LogOut} className="icon-button" aria-label="Sign out" onClick={onLogout}/></div></header>
+  return <TablePreferences.Provider value={profile?.page_size||25}><div className="app-shell" onKeyDownCapture={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&view==='editor'){e.preventDefault();execute()}}}>
+    <header className="topbar"><Brand/><nav className="legacy-nav" aria-label="Main navigation"><button className={view==='copilot'?'current':''} onClick={()=>setView('copilot')}>playground</button><button className={view==='dashboard'?'current':''} onClick={()=>setView('dashboard')}>dashboard</button><button className={view==='relations'?'current':''} onClick={()=>setView('relations')}>visualizer</button><button className={view==='analytics'?'current':''} onClick={()=>setView('analytics')}>analytics</button></nav><div className="topbar-right"><IconButton icon={theme==='dark'?Sun:Moon} className="icon-button" aria-label="Toggle theme" onClick={()=>setTheme(theme==='dark'?'light':'dark')}/><button className="profile-link" aria-label="Settings" onClick={()=>setView('settings')}><span className="avatar">{displayName?.[0]?.toUpperCase()||'U'}</span><span className="username">{displayName}{user.role==='admin'?' · Admin':''}</span><Settings2 size={18}/></button><IconButton icon={LogOut} className="icon-button" aria-label="Sign out" onClick={onLogout}/></div></header>
     <div className="work-area">
       <nav className="rail" aria-label="Workspace views">
         <IconButton icon={PanelLeft} className={sidebar?'rail-button active':'rail-button'} aria-label="Toggle database explorer" onClick={()=>setSidebar(!sidebar)}/>
         <span className="rail-label">advanced</span>
         <IconButton icon={Terminal} className={view==='editor'?'rail-button active':'rail-button'} aria-label="SQL editor" title="Advanced SQL editor" onClick={()=>setView('editor')}/>
         <IconButton icon={ShieldAlert} className={view==='writes'?'rail-button active':'rail-button'} aria-label="Database change permissions" title="Database change permissions" onClick={()=>setView('writes')}/>
-        <IconButton icon={Users} className={view==='teams'?'rail-button active':'rail-button'} aria-label="Team and API keys" title="Team and API keys" onClick={()=>setView('teams')}/>
+        <IconButton icon={Users} className={view==='rooms'?'rail-button active':'rail-button'} aria-label="Shared playgrounds" title="Shared playgrounds" onClick={()=>setView('rooms')}/>
         <IconButton icon={Clock} className={view==='jobs'?'rail-button active':'rail-button'} aria-label="Background jobs" title="Background jobs" onClick={()=>setView('jobs')}/>
       </nav>
-      {sidebar && <aside className="sidebar"><div className="side-section"><div className="section-head"><span>CONNECTIONS</span><IconButton icon={Plus} className="icon-button" aria-label="Add database" onClick={()=>setConnectOpen(true)}/></div><div className="connection-select"><Server size={16}/><select aria-label="Select database" value={active??''} onChange={e=>setActive(Number(e.target.value)||null)}><option value="">Select a database</option>{connections.filter(c=>c.is_active).map(c=><option value={c.id} key={c.id}>{c.connection_name}</option>)}</select></div>{current&&<p className="host"><span className="status-dot"/>{current.connection_host==='unknown'?(schema?.dialect||'Database'):current.connection_host}</p>}</div>
+      {sidebar && !['settings','rooms'].includes(view) && <aside className="sidebar"><div className="side-section"><div className="section-head"><span>CONNECTIONS</span><IconButton icon={Plus} className="icon-button" aria-label="Add database" onClick={()=>setConnectOpen(true)}/></div><div className="connection-select"><Server size={16}/><select aria-label="Select database" value={active??''} onChange={e=>setActive(Number(e.target.value)||null)}><option value="">Select a database</option>{connections.filter(c=>c.is_active).map(c=><option value={c.id} key={c.id}>{c.connection_name}</option>)}</select></div>{current&&<p className="host"><span className="status-dot"/>{current.connection_host==='unknown'?(schema?.dialect||'Database'):current.connection_host}</p>}</div>
       <div className="side-section explorer"><div className="section-head"><span>SCHEMA EXPLORER</span><IconButton icon={RefreshCw} className="icon-button" aria-label="Refresh schema" disabled={!active||schemaLoading} onClick={()=>loadSchema(active)}/></div><div className="search-box"><Search size={15}/><input aria-label="Filter schema" placeholder="Find tables or columns" value={search} onChange={e=>setSearch(e.target.value)}/></div>
-      <div className="table-tree">{schemaLoading?<p className="muted">Loading schema…</p>:!active?<p className="muted">Connect a database to browse tables.</p>:tables.length===0?<p className="muted">No matching tables.</p>:tables.map(t=><div key={t.name}><button className="tree-table" onClick={()=>setExpanded({...expanded,[t.name]:!expanded[t.name]})}>{expanded[t.name]?<ChevronDown size={14}/>:<ChevronRight size={14}/>}<Table2 size={15}/><span>{t.name}</span><small>{t.columns.length}</small></button>{expanded[t.name]&&<div className="tree-columns">{t.columns.map(c=><div className="tree-column" key={c.name}><span className={c.primary_key?'pk':'column-dot'}>{c.primary_key?'PK':'·'}</span><button title={'Insert '+c.name} onClick={()=>askAbout('Explain the '+c.name+' field in '+t.name)}>{c.name}</button><small>{c.type}</small></div>)}<button className="preview-link" onClick={()=>askAbout('Show the first 10 records in '+t.name)}>Ask to view records</button></div>}</div>)}</div>{schema?.truncated&&<small className="muted">Showing first 100 tables</small>}</div>
+      <div className="table-tree">{schemaLoading?<div className="skeleton-group" aria-label="Loading schema"><div/><div/><div/></div>:!active?<p className="muted">Connect a database to browse tables.</p>:tables.length===0?<p className="muted">No matching tables.</p>:tables.map(t=><div key={t.name}><button className="tree-table" onClick={()=>setExpanded({...expanded,[t.name]:!expanded[t.name]})}>{expanded[t.name]?<ChevronDown size={14}/>:<ChevronRight size={14}/>}<Table2 size={15}/><span>{t.name}</span><small>{t.columns.length}</small></button>{expanded[t.name]&&<div className="tree-columns">{t.columns.map(c=><div className="tree-column" key={c.name}><span className={c.primary_key?'pk':'column-dot'}>{c.primary_key?'PK':'·'}</span><button title={'Insert '+c.name} onClick={()=>askAbout('Explain the '+c.name+' field in '+t.name)}>{c.name}</button><small>{c.type}</small></div>)}<button className="preview-link" onClick={()=>askAbout('Show the first 10 records in '+t.name)}>Ask to view records</button></div>}</div>)}</div>{schema?.truncated&&<small className="muted">Showing first 100 tables</small>}</div>
       {view==='editor'&&<div className="side-section saved-side"><div className="section-head"><span>SAVED QUERIES</span><IconButton icon={Plus} className="icon-button" aria-label="Save current query" disabled={!active} onClick={()=>{setSelectedSaved(null);setSaveName('');setSaveOpen(true)}}/></div>{saved.length?saved.map(q=><button className={'saved-item '+(selectedSaved?.id===q.id?'selected':'')} key={q.id} onClick={()=>openSaved(q)}><FileText size={14}/><span>{q.name}</span><small>v{q.version}</small></button>):<p className="muted">No saved queries</p>}</div>}</aside>}
       <main className="main-panel">
-        {view!=='copilot'&&<div className="work-heading"><div><h1>{{editor:'SQL editor',dashboard:'Dashboard',analytics:'Data & reports',writes:'Database change permissions',teams:'Teams and API keys',jobs:'Background jobs',relations:'Database visualizer'}[view]}</h1><p className="muted">{{editor:'Advanced: type SQL directly if you prefer.',analytics:'Inspect data quality, make reusable reports, and export results. You can ask the playground to generate SQL first.',writes:'Allow the agent to make approved changes using separately configured credentials.',teams:'Share saved queries with your team or connect an external application.',jobs:'Run repetitive read-only tasks in the background.',relations:'See how your tables are connected.'}[view]}</p></div>{!active?<IconButton icon={Plus} className="primary" onClick={()=>setConnectOpen(true)}>Connect database</IconButton>:<span className="dialect-chip"><Database size={14}/>{schema?.dialect||'Database'}</span>}</div>}
+        {view!=='copilot'&&<div className="work-heading"><div><h1>{{editor:'SQL editor',dashboard:'Dashboard',analytics:'Data & reports',writes:'Database change permissions',rooms:'Shared playgrounds',settings:'Settings',jobs:'Background jobs',relations:'Database visualizer'}[view]}</h1><p className="muted">{{editor:'Advanced: type SQL directly if you prefer.',analytics:'Inspect data quality, make reusable reports, and export results. You can ask the playground to generate SQL first.',writes:'Allow the agent to make approved changes using separately configured credentials.',rooms:'Collaborate on a shared database conversation and draft.',settings:'Manage your account, AI providers, integrations and preferences.',jobs:'Run repetitive read-only tasks in the background.',relations:'See how your tables are connected.'}[view]}</p></div>{!['settings','rooms'].includes(view)&&(!active?<IconButton icon={Plus} className="primary" onClick={()=>setConnectOpen(true)}>Connect database</IconButton>:<span className="dialect-chip"><Database size={14}/>{schema?.dialect||'Database'}</span>)}</div>}
         {error&&<div role="alert" className="notice error workspace-error"><CircleAlert size={16}/><span>{error}</span><IconButton icon={X} className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}/></div>}
         {view==='editor'&&<><section className="editor-panel"><div className="editor-tabs"><span className="editor-active-tab"><Terminal size={15}/>{selectedSaved?.name||'Untitled query'}<span className="sql-ext">.sql</span></span><IconButton icon={Plus} className="icon-button" aria-label="New query" onClick={()=>{setSelectedSaved(null);setSqlText('');setSaveName('')}}/></div><div className="editor-toolbar"><IconButton icon={Play} className="primary run-button" disabled={busy||!active||!sqlText.trim()} onClick={()=>execute()}>{busy?'Running…':'Run query'}</IconButton><IconButton icon={GitBranch} disabled={busy||!active||!sqlText.trim()} onClick={()=>execute(true)}>Explain</IconButton><IconButton icon={Save} disabled={!active||!sqlText.trim()} onClick={()=>{setSaveName(selectedSaved?.name||'');setSaveOpen(true)}}>Save</IconButton><span className="shortcut">Ctrl / ⌘ + Enter</span></div><div className="editor-code"><CodeMirror value={sqlText} height="230px" theme={theme==='dark'?oneDark:'light'} extensions={editorExtensions} onChange={setSqlText} basicSetup={{lineNumbers:true,foldGutter:true,autocompletion:true,highlightActiveLine:true}}/></div><div className="editor-footer"><span><ShieldCheck size={14}/> Read-only SQL • max 500 rows</span><span>{sqlText.split('\n').length} lines</span></div></section>
         <section className="results-panel"><div className="results-tabs">{['Results','Chart','Plan','History','Saved','Versions'].map(t=><button className={t===tab?'selected-tab':''} key={t} onClick={()=>setTab(t)}>{t==='Results'?<Table2 size={15}/>:t==='History'?<History size={15}/>:t==='Plan'?<GitBranch size={15}/>:t==='Saved'?<BookOpen size={15}/>:<FileText size={15}/>} {t}</button>)}</div>
@@ -208,7 +226,8 @@ function Workspace({user,onLogout}) {
         {view==='dashboard'&&<Overview key={active||'none'} active={active} current={current} schema={schema} api={api} onConnect={()=>setConnectOpen(true)}/>}
         {view==='relations'&&<RelationshipGraph schema={schema} onOpen={table=>askAbout('Show the first 10 records in '+table)}/>}
         {view==='jobs'&&<Jobs key={active||'none'} active={active} api={api} post={post} sqlText={sqlText} onOpen={query=>{setSqlText(query);setView('editor')}}/>}
-        {view==='teams'&&<Collaboration api={api} post={post} user={user} sqlText={sqlText} onOpen={query=>{setSqlText(query);setView('editor')}}/>}
+        {view==='rooms'&&<Rooms api={api} post={post} connections={connections} active={active} user={user} mode={providerMode} DataTable={DataTable} exportCsv={exportCsv} theme={theme} onConnect={()=>setConnectOpen(true)} onSettings={()=>setView('settings')} onReview={reviewRoomChange}/>}
+        {view==='settings'&&<Settings api={api} post={post} profile={profile} onProfile={updateProfile} theme={theme} mode={providerMode} onMode={setProviderMode} onWrites={()=>setView('writes')} onAnalytics={()=>setView('analytics')}/>}
         {view==='writes'&&<Writes key={active||'none'} active={active} sqlText={sqlText} api={api} post={post}/>}
         {view==='analytics'&&<Analytics key={active||'none'} active={active} schema={schema} selectedQuery={analysisQuery} onAsk={()=>setView('copilot')} sqlText={sqlText} api={api} post={post} DataTable={DataTable} onOpen={converted=>{setSqlText(converted);setView('editor')}}/>}
       </main>
@@ -216,7 +235,7 @@ function Workspace({user,onLogout}) {
     <footer className="statusbar"><span><span className="status-dot"/>{current?current.connection_name:'Not connected'}</span><span>{schema?.total_tables??0} tables</span><span className="status-right">sql agent 2.0</span><ShieldCheck size={13}/></footer>
     {connectOpen&&<ConnectDialog onClose={()=>setConnectOpen(false)} onCreated={c=>loadConnections(c.id)}/>}
     {saveOpen&&<div className="overlay" onClick={()=>setSaveOpen(false)}><section role="dialog" aria-modal="true" className="dialog" onClick={e=>e.stopPropagation()}><div className="dialog-head"><h2>{selectedSaved?'Save new version':'Save query'}</h2><IconButton icon={X} className="icon-button" aria-label="Close" onClick={()=>setSaveOpen(false)}/></div><form onSubmit={persist}><label>Query name<input value={saveName} onChange={e=>setSaveName(e.target.value)} required maxLength={120} autoFocus/></label><div className="dialog-actions"><button type="button" onClick={()=>setSaveOpen(false)}>Cancel</button><button className="primary">Save</button></div></form></section></div>}
-  </div>;
+  </div></TablePreferences.Provider>;
 }
 
 function App() {

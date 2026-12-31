@@ -5,6 +5,11 @@ from functools import lru_cache
 import time
 from app.config import settings
 from redis import Redis
+from cachetools import TTLCache
+from threading import RLock
+
+_local_schema = TTLCache(maxsize=128, ttl=30)
+_schema_lock = RLock()
 
 
 @lru_cache(maxsize=2)
@@ -52,6 +57,10 @@ def cached_schema(user_id, connection_id, fingerprint):
                 return json.loads(value)
         except Exception:
             pass
+    elif not settings.REDIS_REQUIRED:
+        with _schema_lock:
+            value = _local_schema.get(_schema_key(user_id, connection_id, fingerprint))
+        return json.loads(value) if value else None
     return None
 
 
@@ -66,7 +75,16 @@ def save_schema(user_id, connection_id, fingerprint, schema):
             pass
 
 
+    elif not settings.REDIS_REQUIRED:
+        value = json.dumps(schema, ensure_ascii=False)
+        if len(value.encode()) <= 512_000:
+            with _schema_lock:
+                _local_schema[_schema_key(user_id, connection_id, fingerprint)] = value
+
+
 def invalidate_schema(user_id, connection_id, fingerprint):
+    with _schema_lock:
+        _local_schema.pop(_schema_key(user_id, connection_id, fingerprint), None)
     client = redis_client()
     if client:
         try:

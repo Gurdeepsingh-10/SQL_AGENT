@@ -13,3 +13,11 @@ This compose file creates a disposable PostgreSQL metadata database (TLS with an
 The default Redis cache contains only short-lived schema metadata, and shares auth attempt limits across replicas; query results and raw prompts are never cached. Background jobs retain only bounded summaries, not raw output. Running jobs with an expired lease become unknown, not automatically retried.
 
 For internet-facing production, add infrastructure-level network/egress restrictions, TLS, deployment and rollback automation, resource budgets, secret management and restore testing. Do not expose Postgres, Redis, or the APIs directly.
+
+### Maintenance and monitoring
+
+The metadata backup sidecar in Compose creates a daily PostgreSQL custom-format archive in the private `metadata_backups` volume (14-day retention, initial backup on startup). It does not touch external database connections. Check `docker compose logs backup` for completed/failed events. Archive listing validation is not a restore test: validate restoration into a disposable database, keep encrypted offsite copies, and ensure the connection encryption key is stored safely separately. For local SQLite metadata run `python -m app.backup backups/metadata-YYYYMMDD.db` with a new filename; schedule outside the application with Task Scheduler/cron.
+
+Prometheus query: `sql_agent:http_p95_latency_seconds:5m` (seconds, per request area across replicas). Wait for enough traffic and samples to show values. Set `OTEL_EXPORTER_OTLP_ENDPOINT` on the API process only to enable exporting bounded HTTP spans to your trusted OTLP HTTP collector. No query strings, SQL, prompts or credentials are recorded in the custom span attributes. The default is disabled.
+
+The staging topology is not a production release system: terminate HTTPS at a trusted gateway, keep secure cookies enabled, configure monitoring and encrypted offsite backups, and establish a tested rollback procedure before deployment.

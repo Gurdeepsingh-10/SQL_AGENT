@@ -64,6 +64,24 @@ services:
     command: ["python", "-m", "app.worker"]
     healthcheck:
       disable: true
+  backup:
+    image: postgres:16-alpine
+    environment:
+      PGHOST: metadata
+      PGDATABASE: sqlagent
+      PGUSER: sqlagent
+      PGPASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}"
+      PGSSLMODE: require
+      PGCONNECT_TIMEOUT: "10"
+    volumes:
+      - "./deploy/backup.sh:/backup.sh:ro"
+      - metadata_backups:/backups
+    command: ["sh", "/backup.sh"]
+    depends_on:
+      metadata:
+        condition: service_healthy
+    networks: [backend]
+    restart: unless-stopped
   gateway:
     image: nginx:1.28-alpine
     ports: ["127.0.0.1:8080:80"]
@@ -82,6 +100,7 @@ services:
     ports: ["127.0.0.1:9090:9090"]
     volumes:
       - "./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - "./deploy/recording-rules.yml:/etc/prometheus/recording-rules.yml:ro"
       - prometheus:/prometheus
     secrets: [metrics_token]
     networks: [backend]
@@ -98,6 +117,7 @@ networks:
         - subnet: 172.30.94.0/24
 volumes:
   metadata:
+  metadata_backups:
   prometheus:
 secrets:
   metrics_token:

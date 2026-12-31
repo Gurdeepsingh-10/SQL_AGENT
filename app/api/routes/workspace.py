@@ -89,7 +89,12 @@ def explain_query(connection_id: int, request: SQLRequest,
 def schema(connection_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """List table and relationship metadata without selecting table data."""
     owned = _owned_connection(db, user, connection_id)
-    existing = cached_schema(user.id, connection_id, owned.connection_url)
+    return connection_schema(owned, user.id)
+
+
+def connection_schema(owned, user_id):
+    connection_id = owned.id
+    existing = cached_schema(user_id, connection_id, owned.connection_url)
     if existing is not None:
         return existing
     engine = _engine(owned)
@@ -98,11 +103,21 @@ def schema(connection_id: int, user: User = Depends(get_current_user), db: Sessi
             inspector = inspect_target(connection)
             names = sorted(inspector.get_table_names())
             tables = []
-            # Bound metadata collection; large databases require pagination later.
-            for name in names[:100]:
-                columns = inspector.get_columns(name)
-                pk = inspector.get_pk_constraint(name).get("constrained_columns") or []
-                fks = inspector.get_foreign_keys(name)
+            # PostgreSQL implements bulk catalog reflection. Other dialects
+            # may internally fall back to individual lookups.
+            selected = names[:100]
+            bulk = None
+            if selected and engine.dialect.name == "postgresql":
+                try:
+                    bulk = tuple({key[1]: value for key, value in method(filter_names=selected).items()}
+                                 for method in (inspector.get_multi_columns, inspector.get_multi_pk_constraint,
+                                                inspector.get_multi_foreign_keys))
+                except NotImplementedError:
+                    bulk = None
+            for name in selected:
+                columns = bulk[0].get(name, []) if bulk is not None else inspector.get_columns(name)
+                pk = (bulk[1].get(name, {}) if bulk is not None else inspector.get_pk_constraint(name)).get("constrained_columns") or []
+                fks = bulk[2].get(name, []) if bulk is not None else inspector.get_foreign_keys(name)
                 tables.append({
                     "name": name,
                     "columns": [{"name": column["name"], "type": str(column["type"]),
@@ -114,7 +129,7 @@ def schema(connection_id: int, user: User = Depends(get_current_user), db: Sessi
                 })
             payload = {"dialect": engine.dialect.name, "tables": tables,
                        "total_tables": len(names), "truncated": len(names) > 100}
-            save_schema(user.id, connection_id, owned.connection_url, payload)
+            save_schema(user_id, connection_id, owned.connection_url, payload)
             return payload
     except Exception:
         raise HTTPException(503, "Database schema is unavailable") from None

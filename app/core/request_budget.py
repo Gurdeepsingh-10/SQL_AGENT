@@ -11,18 +11,20 @@ _local = TTLCache(maxsize=8192, ttl=60)
 
 
 def enforce_budget(request, user):
-    if request.method != "POST":
-        return
     path = request.url.path
-    if path == "/agent/query" or re.fullmatch(r"/analytics/\d+/report", path):
+    if request.method == "GET" and path.startswith("/rooms"):
+        group, maximum = "room-read", 120
+    elif request.method not in {"POST", "PUT", "DELETE"}:
+        return
+    elif path == "/agent/query" or re.fullmatch(r"/analytics/\d+/report", path):
         group, maximum = "ai", 10
     elif (re.fullmatch(r"/workspace/\d+/(query|explain)", path)
           or re.fullmatch(r"/analytics/\d+/(profile|advisor|export-xlsx|import-draft|migration-draft|metrics/\d+/run|dashboards/\d+/run)", path)
-          or path.startswith(("/files/analyze/", "/mutations/", "/jobs/"))):
+          or path.startswith(("/files/analyze/", "/mutations/", "/jobs/", "/rooms", "/settings", "/providers/keys", "/api-keys"))):
         group, maximum = "database", 60
     else:
         return
-    key = f"account:{user.id}:{user.email}:{group}"
+    key = f"account:{user.id}:{group}"
     try:
         allowed = rate_limit(key, maximum, 60)
     except Exception:

@@ -138,12 +138,27 @@ def resolve_oauth_user(db, provider, subject, email, display_name):
     # Verified email alone does not authorize linking to a pre-existing account.
     if db.query(User).filter(func.lower(User.email) == email).first():
         raise HTTPException(409, "An account already exists for this email. Sign in with its existing method.")
-    username = f"{provider}_{secrets.token_hex(8)}"
+    # Prefer the verified provider's name/login, then a short email handle.
+    # Never use the email domain or private provider subject as a username.
+    import re
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(display_name or email.split("@")[0])).strip("_.-")[:40]
+    if len(stem) < 3:
+        stem = "member"
+    username = stem
+    for _ in range(4):
+        if not db.query(User.id).filter(func.lower(User.username) == username.lower()).first():
+            break
+        username = f"{stem}_{secrets.token_hex(3)}"
+    else:
+        username = f"member_{secrets.token_hex(8)}"
     user = User(email=email, username=username, hashed_password=get_password_hash(secrets.token_urlsafe(48)), is_active=True)
     db.add(user)
     try:
         db.flush()
         db.add(OAuthIdentity(user_id=user.id, provider=provider, subject=subject))
+        from app.models.preferences import AccountPreferences
+        name = "".join(c for c in str(display_name or "") if ord(c) >= 32 and ord(c) != 127)[:80]
+        db.add(AccountPreferences(user_id=user.id, display_name=name))
         db.commit()
         db.refresh(user)
     except IntegrityError:

@@ -226,6 +226,9 @@ async def delete_connection(
             detail="Connection not found"
         )
     
+    from app.models.rooms import PlaygroundRoom
+    if db.query(PlaygroundRoom.id).filter_by(connection_id=connection_id, owner_id=current_user.id).first():
+        raise HTTPException(409, "Close shared playground rooms before deleting this connection")
     # Close cached engine and invalidate distributed metadata.
     from app.core.distributed import invalidate_schema
     invalidate_schema(current_user.id, connection_id, connection.connection_url)

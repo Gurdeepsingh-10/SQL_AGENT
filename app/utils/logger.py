@@ -2,6 +2,8 @@
 Logging configuration for the application.
 """
 
+import json
+from datetime import datetime, timezone
 import logging
 from logging.handlers import RotatingFileHandler
 import sys
@@ -16,7 +18,17 @@ LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 # Create formatter
-formatter = logging.Formatter(LOG_FORMAT, DATE_FORMAT)
+class StructuredFormatter(logging.Formatter):
+    def format(self, record):
+        payload = {"timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+                   "level": record.levelname, "logger": record.name, "message": record.getMessage()}
+        for key in ("request_id", "trace_id", "area", "method", "status", "duration_ms"):
+            if hasattr(record, key):
+                payload[key] = getattr(record, key)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+formatter = StructuredFormatter()
 
 # Console handler
 console_handler = logging.StreamHandler(sys.stdout)

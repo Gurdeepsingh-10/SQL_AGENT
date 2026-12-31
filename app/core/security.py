@@ -11,7 +11,7 @@ from passlib.context import CryptContext
 from app.config import settings
 
 # Argon2 for new accounts, existing bcrypt hashes are verified for compatibility
-pwd_context = CryptContext(schemes=["argon2", "bcrypt"], deprecated="auto")
+pwd_context = CryptContext(schemes=["argon2", "bcrypt"], deprecated="auto", argon2__type="ID")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:

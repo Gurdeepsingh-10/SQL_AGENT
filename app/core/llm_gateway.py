@@ -67,6 +67,8 @@ class LLMGateway:
                      settings.GROQ_API_KEY, settings.GROQ_MODEL, settings.GROQ_FAST_MODEL),
             Provider("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                      settings.GEMINI_API_KEY, settings.GEMINI_MODEL, settings.GEMINI_FAST_MODEL),
+            Provider("openai", "https://api.openai.com/v1/chat/completions",
+                     settings.OPENAI_API_KEY, settings.OPENAI_MODEL, settings.OPENAI_FAST_MODEL),
         ]
         return [p for p in candidates if p.api_key and p.primary_model]
 

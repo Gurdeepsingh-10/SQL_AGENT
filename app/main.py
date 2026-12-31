@@ -7,14 +7,14 @@ from fastapi import FastAPI, Request, Depends, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
+from app.core.static_assets import CompressedStaticFiles
 from sqlalchemy import text
 from app.config import settings
 from app.database import init_db
 from app.api.deps import require_metrics_access
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from app.core.middleware import log_requests_middleware, error_handler_middleware, setup_cors, BodyLimitMiddleware
-from app.api.routes import auth, agent, connections, dashboard, workspace, analytics, files, mutations, providers, api_keys, teams, jobs
+from app.api.routes import auth, agent, connections, dashboard, workspace, analytics, files, mutations, providers, api_keys, teams, jobs, settings as account_settings, rooms
 from app.utils.logger import get_logger
 from app.utils.redact import redact_database_url
 
@@ -51,7 +51,6 @@ setup_cors(app)
 # Add middleware
 app.middleware("http")(log_requests_middleware)
 app.middleware("http")(error_handler_middleware)
-app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(BodyLimitMiddleware)
 
 # Include routers
@@ -63,6 +62,8 @@ app.include_router(mutations.router)
 app.include_router(providers.router)
 app.include_router(api_keys.router)
 app.include_router(teams.router)
+app.include_router(account_settings.router)
+app.include_router(rooms.router)
 app.include_router(jobs.router)
 app.include_router(agent.router)
 app.include_router(connections.router)  # Already has /connections prefix
@@ -74,7 +75,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 WORKSPACE_DIST = STATIC_DIR / "workspace"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if WORKSPACE_DIST.is_dir():
-    app.mount("/workspace-assets", StaticFiles(directory=WORKSPACE_DIST), name="workspace-assets")
+    app.mount("/workspace-assets", CompressedStaticFiles(directory=WORKSPACE_DIST), name="workspace-assets")
 
 
 @app.get("/")
@@ -115,6 +116,8 @@ async def startup_event():
     """
     logger.info("Starting AI SQL Agent application...")
     
+    from app.core.tracing import start_tracing
+    start_tracing()
     # Initialize database (create tables)
     init_db()
     logger.info("Database initialized")
@@ -146,6 +149,8 @@ async def shutdown_event():
     Cleanup resources.
     """
     logger.info("Shutting down AI SQL Agent application...")
+    from app.core.tracing import stop_tracing
+    stop_tracing()
     try:
         from app.database import engine
         from app.core.connection_manager import connection_manager

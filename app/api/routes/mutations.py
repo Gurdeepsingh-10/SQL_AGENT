@@ -40,10 +40,32 @@ def _target(connection, url):
         raise HTTPException(422, "Write target rejected by operator or database target policy") from None
 
 
+def _local_target(connection):
+    """Only an operator-allowlisted local SQLite file can reuse its read URL."""
+    try:
+        from sqlalchemy.engine import make_url
+        url = connection_manager.decrypt_connection_url(connection.connection_url)
+        if make_url(url).get_backend_name() == "sqlite":
+            write_target(url, url)
+            return url
+    except Exception:
+        pass
+    return None
+
+
+@router.post("/{connection_id}/enable-local")
+def enable_local(connection_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    connection = _owned_connection(db, user, connection_id)
+    url = _local_target(connection)
+    if url is None:
+        raise HTTPException(403, "Local SQLite changes are not enabled for this database")
+    return configure(connection_id, Credentials(connection_url=url), user, db)
+
+
 @router.get("/{connection_id}/status")
 def status(connection_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _owned_connection(db, user, connection_id)
-    return {"enabled": settings.ENABLE_SQL_MUTATIONS, "configured": _credential(db, user, connection_id) is not None,
+    connection = _owned_connection(db, user, connection_id)
+    return {"local_setup_available": _local_target(connection) is not None, "enabled": settings.ENABLE_SQL_MUTATIONS, "configured": _credential(db, user, connection_id) is not None,
             "administrator": user.role == "admin", "max_affected_rows": MAX_AFFECTED_ROWS}
 
 
