@@ -14,6 +14,7 @@ Enhancements over v1:
 """
 
 import contextvars
+from threading import RLock
 from typing import Dict, Any, List, Optional
 from langchain_core.messages import HumanMessage, AIMessage
 
@@ -57,30 +58,29 @@ MAX_RE_REASONING_ATTEMPTS = 3  # Hard circuit-breaker: stop looping after 3 bad 
 
 _inspector_cache: Dict[int, SchemaInspector] = {}
 _validator_cache: Dict[int, Any] = {}
+_cache_lock = RLock()
 
 
 def _get_cached_inspector(engine) -> SchemaInspector:
     """Return a cached SchemaInspector for the given engine, or create one."""
     key = id(engine)
-    if key not in _inspector_cache:
-        _inspector_cache[key] = SchemaInspector(engine)
-        # Limit cache size (prevent memory leak after many connection changes)
-        if len(_inspector_cache) > 50:
-            oldest = next(iter(_inspector_cache))
-            del _inspector_cache[oldest]
-            if oldest in _validator_cache:
-                del _validator_cache[oldest]
-    return _inspector_cache[key]
+    with _cache_lock:
+        if key not in _inspector_cache:
+            _inspector_cache[key] = SchemaInspector(engine)
+            if len(_inspector_cache) > 16:
+                oldest = next(iter(_inspector_cache))
+                removed = _inspector_cache.pop(oldest)
+                removed._executor.shutdown(wait=False)
+                _validator_cache.pop(oldest, None)
+        return _inspector_cache[key]
 
 
 def _get_cached_validator(engine) -> Any:
-    """Return a cached SQLValidator for the given engine."""
-    from app.core.agent.validator import SQLValidator as _SQLValidator
     key = id(engine)
-    if key not in _validator_cache:
-        inspector = _get_cached_inspector(engine)
-        _validator_cache[key] = _SQLValidator(inspector)
-    return _validator_cache[key]
+    with _cache_lock:
+        if key not in _validator_cache:
+            _validator_cache[key] = SQLValidator(_get_cached_inspector(engine))
+        return _validator_cache[key]
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +158,7 @@ def parse_intent(state: AgentState) -> Dict[str, Any]:
 
     logger.info(
         f"[parse_intent] intent={intent} confidence={confidence:.2f} "
-        f"sub_tasks={len(sub_tasks)} resolved='{resolved_query[:60]}'"
+        f"sub_tasks={len(sub_tasks)}"
     )
 
     # CRITICAL: Reset ALL per-turn mutable fields to prevent stale state bleed-through.
@@ -244,7 +244,7 @@ def generate_sql(state: AgentState) -> Dict[str, Any]:
                 f"({len(relevant_tables)} tables + neighbors)"
             )
         except Exception as e:
-            logger.warning(f"[generate_sql] Schema pruning failed, falling back to full: {e}")
+            logger.warning("Schema pruning unavailable")
 
     # If this is a re-reasoning attempt, enrich the query with correction hints
     correction_hint = ""
@@ -293,7 +293,7 @@ def generate_sql(state: AgentState) -> Dict[str, Any]:
 
     if not sql_query:
         error_msg = result.get("error", "Failed to generate SQL")
-        logger.error(f"[generate_sql] SQL generation failed: {error_msg}")
+        logger.warning("SQL generation failed")
         return {
             "error": error_msg,
             "dialect": dialect,

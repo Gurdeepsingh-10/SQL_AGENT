@@ -3,7 +3,7 @@ Main FastAPI application entry point.
 """
 
 from pathlib import Path
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Depends, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,6 +11,8 @@ from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import text
 from app.config import settings
 from app.database import init_db
+from app.api.deps import require_admin
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from app.core.middleware import log_requests_middleware, error_handler_middleware, setup_cors
 from app.api.routes import auth, agent, connections, dashboard, workspace
 from app.utils.logger import get_logger
@@ -76,6 +78,20 @@ async def read_index():
 @app.get("/legacy", include_in_schema=False)
 async def legacy_index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics(_admin=Depends(require_admin)):
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    path = WORKSPACE_DIST / "sw.js"
+    if not path.is_file():
+        raise HTTPException(404, "Frontend is not built")
+    return FileResponse(path, media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 
 @app.on_event("startup")

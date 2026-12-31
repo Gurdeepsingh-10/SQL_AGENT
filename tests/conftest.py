@@ -38,6 +38,10 @@ os.environ["CONNECTION_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
 os.environ["ALGORITHM"] = "HS256"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["GEMINI_MODEL"] = ""
+os.environ["GEMINI_FAST_MODEL"] = ""
+os.environ["LLM_ROUTING_MODE"] = "priority"
 os.environ["GROQ_API_KEY"] = "dummy-not-a-key"
 os.environ["GROQ_MODEL"] = "test-model-primary"
 os.environ["GROQ_FAST_MODEL"] = "test-model-fast"
@@ -58,6 +62,11 @@ os.environ["QUERY_TIMEOUT_SECONDS"] = "30"
 os.environ["ENABLE_WRITE_OPERATIONS"] = "false"
 os.environ["ENABLE_DELETE_OPERATIONS"] = "false"
 os.environ["ENABLE_DDL_OPERATIONS"] = "false"
+os.environ["AUTH_COOKIE_SECURE"] = "false"
+os.environ["SESSION_EXPIRE_MINUTES"] = "480"
+os.environ["GOOGLE_CLIENT_ID"] = ""
+os.environ["GOOGLE_CLIENT_SECRET"] = ""
+os.environ["GOOGLE_REDIRECT_URI"] = "http://localhost:8000/auth/google/callback"
 os.environ["GITHUB_CLIENT_ID"] = ""
 os.environ["GITHUB_CLIENT_SECRET"] = ""
 os.environ["GITHUB_REDIRECT_URI"] = "http://localhost:8000/auth/github/callback"
@@ -104,6 +113,8 @@ def client(tmp_path):
         finally:
             db.close()
 
+    from app.core.middleware import _auth_attempts
+    _auth_attempts.clear()
     app.dependency_overrides[get_db] = override_get_db
     try:
         with TestClient(app) as test_client:

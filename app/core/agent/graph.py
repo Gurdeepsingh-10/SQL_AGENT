@@ -156,7 +156,7 @@ workflow.add_edge("execute_sql", END)
 # Compile with MemorySaver for conversation persistence
 # ---------------------------------------------------------------------------
 
-graph = workflow.compile(checkpointer=MemorySaver())
+graph = workflow.compile()  # Request-local state; avoid stale shared checkpoints.
 
 
 # ---------------------------------------------------------------------------

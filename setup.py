@@ -1,107 +1,60 @@
-"""
-Quick start script to set up and run the SQL Agent backend.
-"""
+"""Safe local demo bootstrap (not a package installer).
 
-import os
-import sys
+Run after installing requirements.lock; existing .env and databases are never
+overwritten. Creates only a new, disposable target demo database.
+"""
+import secrets
+import sqlite3
 from pathlib import Path
+from cryptography.fernet import Fernet
 
-
-def create_env_file():
-    """Create .env file from .env.example if it doesn't exist."""
-    env_example = Path(".env.example")
-    env_file = Path(".env")
-    
-    if not env_file.exists() and env_example.exists():
-        print("📝 Creating .env file from .env.example...")
-        env_file.write_text(env_example.read_text())
-        print("✅ .env file created. Please update it with your API keys.")
-        return False
-    return True
-
-
-def check_dependencies():
-    """Check if required dependencies are installed."""
-    try:
-        import fastapi
-        import sqlalchemy
-        import groq
-        return True
-    except ImportError:
-        print("❌ Dependencies not installed.")
-        print("📦 Installing dependencies...")
-        os.system(f"{sys.executable} -m pip install -r requirements.txt")
-        return True
-
-
-def initialize_database():
-    """Initialize the database."""
-    print("🗄️  Initializing database...")
-    from app.database import init_db
-    init_db()
-    print("✅ Database initialized")
-
-
-def load_example_data():
-    """Ask user if they want to load example data."""
-    response = input("\n❓ Would you like to load example data? (y/n): ")
-    if response.lower() == 'y':
-        import sqlite3
-        from app.config import settings
-        
-        if "sqlite" in settings.DATABASE_URL:
-            db_path = settings.DATABASE_URL.replace("sqlite:///", "")
-            print(f"📊 Loading example data into {db_path}...")
-            
-            conn = sqlite3.connect(db_path)
-            with open("examples/example_schema.sql", "r") as f:
-                conn.executescript(f.read())
-            conn.close()
-            
-            print("✅ Example data loaded")
-        else:
-            print("⚠️  Example data loading only supported for SQLite")
+ROOT = Path(__file__).resolve().parent
 
 
 def main():
-    """Main setup function."""
-    print("=" * 60)
-    print("🚀 AI-Powered SQL Agent Backend - Quick Start")
-    print("=" * 60)
-    
-    # Check and create .env file
-    env_ready = create_env_file()
-    if not env_ready:
-        print("\n⚠️  Please update your .env file with:")
-        print("   - GROQ_API_KEY")
-        print("   - SECRET_KEY (generate a random string)")
-        print("\nThen run this script again.")
-        return
-    
-    # Check dependencies
-    check_dependencies()
-    
-    # Initialize database
-    try:
-        initialize_database()
-    except Exception as e:
-        print(f"❌ Error initializing database: {e}")
-        return
-    
-    # Load example data
-    load_example_data()
-    
-    print("\n" + "=" * 60)
-    print("✅ Setup complete!")
-    print("=" * 60)
-    print("\n📚 Next steps:")
-    print("   1. Start the server: uvicorn app.main:app --reload")
-    print("   2. Visit API docs: http://localhost:8000/docs")
-    print("   3. Register a user via /auth/register")
-    print("   4. Login to get JWT token")
-    print("   5. Use /agent/query to process natural language queries")
-    print("\n💡 See README.md for detailed usage instructions")
-    print("=" * 60)
+    target_dir = ROOT / "local-data"
+    target_dir.mkdir(exist_ok=True)
+    target = target_dir / "demo.db"
+    environment = ROOT / ".env"
+    if not environment.exists():
+        content = (
+            f"SECRET_KEY={secrets.token_hex(32)}\n"
+            f"CONNECTION_ENCRYPTION_KEY={Fernet.generate_key().decode()}\n"
+            "DATABASE_URL=sqlite:///./sql_agent.db\n"
+            "AUTH_COOKIE_SECURE=false\n"
+            "DEBUG=false\n"
+            f'LOCAL_SQLITE_DIRECTORY="{target_dir.as_posix()}"\n'
+            "GROQ_API_KEY=\n"
+            "GEMINI_API_KEY=\n"
+        )
+        with environment.open("x", encoding="utf-8") as file:
+            file.write(content)
+        try:
+            environment.chmod(0o600)
+        except OSError:
+            pass
+        print("Created a private local .env with new keys.")
+    else:
+        print("Existing .env left unchanged. Ensure it permits the local-data directory for the demo.")
+    if not target.exists():
+        # Create a fresh file exclusively; never run sample SQL on an existing database.
+        with target.open("xb"):
+            pass
+        connection = sqlite3.connect(target)
+        try:
+            connection.executescript((ROOT / "examples" / "example_schema.sql").read_text(encoding="utf-8"))
+            connection.commit()
+        except Exception:
+            connection.close()
+            target.unlink(missing_ok=True)
+            raise
+        finally:
+            connection.close()
+        print("Created disposable demo database.")
+    print("Build the frontend: cd frontend && npm ci && npm run build")
+    print("Start from the repository root: python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log")
+    print("Register a local account, then add this database URL:")
+    print(f"sqlite:///{target.as_posix()}")
 
 
 if __name__ == "__main__":

@@ -20,17 +20,19 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ```
 
 Set those outputs as `SECRET_KEY` and `CONNECTION_ENCRYPTION_KEY` in the private .env file.
-For local testing set `DATABASE_URL=sqlite:///./sql_agent.db`. To use the legacy AI workflow, configure your own Groq credentials and models. Do not commit .env. Manual SQL does not require an LLM.
+For local HTTP testing set `DATABASE_URL=sqlite:///./sql_agent.db` and `AUTH_COOKIE_SECURE=false`. **Keep AUTH_COOKIE_SECURE=true for HTTPS production.** Set your Groq or Gemini credentials and exact model IDs if you want the AI Copilot. Do not commit .env. Manual SQL does not require an LLM.
 
 ```sh
 cd frontend
 npm ci
 npm run build
 cd ..
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
 Open http://127.0.0.1:8000 for the new React workspace (or /legacy for the original UI). API documentation: /docs.
+
+For a quick disposable local database instead of manually creating one, run `python setup.py` after installing dependencies and before building the frontend. It creates a new `.env` only if absent, and a separate local demo database without overwriting existing files.
 
 ## Target database rules
 
@@ -48,6 +50,45 @@ python -m pytest -q
 
 Tests use temporary SQLite databases, dummy keys, and blocked network access. No test is intended to reach a live provider or database.
 
+## OAuth, roles and AI providers
+
+Register separate OAuth apps with Google and GitHub; set the corresponding CLIENT_ID, CLIENT_SECRET
+and REDIRECT_URI variables to the exact callback URLs:
+- /auth/google/callback
+- /auth/github/callback
+
+Google/GitHub buttons appear only when configured. The React app uses revocable HttpOnly cookies
+and a session-bound CSRF token. Linking an existing account by email is deliberately refused.
+The legacy API still supports bearer tokens. Admin roles may only be assigned by a trusted local operator
+using an existing verified account ID:
+
+```sh
+python -m app.manage grant-admin --user-id 1
+python -m app.manage revoke-admin --user-id 1
+```
+
+Groq is preferred by default, Gemini is the configured fallback. Use LLM_ROUTING_MODE=round_robin
+only when you authorize sending data to both providers and want to balance requests. The Copilot
+requires explicit consent to send prompt and schema metadata to externally configured providers.
+Free-tier quotas are provider-dependent; there is no unlimited-use guarantee.
+
+## CLI and monitoring
+
+```sh
+python -m app.cli connections
+python -m app.cli schema 1
+python -m app.cli query 1 --sql "SELECT 1"
+python -m app.cli explain 1 --file query.sql
+```
+
+The CLI prompts for credentials without storing them. For automation, use a short-lived bearer
+token in SQL_AGENT_API_TOKEN. /metrics is available to an administrator with a bearer token
+or an authenticated browser session. This is single-process instrumentation;
+distributed metrics/session scale-out needs further testing.
+
+The built workspace includes a PWA manifest and an offline fallback page. It does not cache
+database data or query responses.
+
 ## Deployment
 
-Dockerfile builds and serves the React assets on the API origin. Configure the required secrets and persistent application database before starting a container. Do not merge or deploy without staging and live PostgreSQL validation. OAuth, RBAC, mutations, multi-provider routing and remaining production controls are tracked in docs/REVIVAL.md.
+Dockerfile builds and serves the React assets on the API origin. Configure the required secrets and persistent application database before starting a container. Do not merge or deploy without staging and live PostgreSQL validation. Remaining blockers and verified status are tracked in docs/REVIVAL.md. Use HTTPS, a trusted reverse proxy and network-level egress policy for public deployments; do not enable private targets. OAuth provider callbacks and the live PostgreSQL integration still require staging tests.

@@ -6,18 +6,21 @@ import { oneDark } from '@codemirror/theme-one-dark';
 import { Database, PanelLeft, Terminal, Play, Table2, ChevronDown, ChevronRight, Plus, RefreshCw, Save, History, Download, GitBranch, Sparkles, LogOut, Search, ShieldCheck, CircleAlert, Check, X, Server, Network, FileText, BookOpen, ArrowUpRight } from 'lucide-react';
 import './style.css';
 
-const TOKEN_KEY = 'sql_agent_token';
-const getToken = () => sessionStorage.getItem(TOKEN_KEY);
+// The React workspace uses server-side HttpOnly cookies. Bearer tokens are
+// only retained by the legacy API, not read or persisted by this application.
+sessionStorage.removeItem('sql_agent_token');
+localStorage.removeItem('sql_agent_token');
+const csrfToken=()=>document.cookie.split('; ').find(c=>c.startsWith('sql_agent_csrf='))?.split('=')[1]||'';
 async function api(path, options = {}) {
-  const token = getToken();
   const response = await fetch(path, {
+    credentials:'same-origin',
     ...options,
-    headers: { ...(options.body ? {'Content-Type': 'application/json'} : {}), ...(token ? {'Authorization': 'Bearer ' + token} : {}), ...options.headers },
+    headers: { ...(options.body ? {'Content-Type': 'application/json'} : {}), 'X-CSRF-Token':csrfToken(), ...options.headers },
   });
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401 && token) { sessionStorage.removeItem(TOKEN_KEY); window.dispatchEvent(new Event('sessionexpired')); }
+    if (response.status === 401 && path !== '/auth/session/login') window.dispatchEvent(new Event('sessionexpired'));
     const message = typeof payload.detail === 'string' ? payload.detail : 'Request failed (' + response.status + ').';
     throw new Error(message);
   }
@@ -37,13 +40,15 @@ function Auth({onAuth}) {
   const [form, setForm] = useState({email:'', username:'', password:''});
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
+  const [providers,setProviders] = useState({});
+  useEffect(()=>{api('/auth/providers').then(setProviders).catch(()=>{})},[]);
   const change = key => e => setForm({...form,[key]:e.target.value});
   async function submit(e) {
     e.preventDefault(); setBusy(true); setError('');
     try {
       if (register) await post('/auth/register', form);
-      const result=await post('/auth/login', {email:form.email,password:form.password});
-      sessionStorage.setItem(TOKEN_KEY,result.access_token);
+      const result=await post('/auth/session/login', {email:form.email,password:form.password});
+      // Verify the browser accepted the session cookie before showing the workspace.
       onAuth(await api('/auth/me'));
     } catch(e) {setError(e.message)} finally {setBusy(false)}
   }
@@ -55,7 +60,7 @@ function Auth({onAuth}) {
       <label>Password<input type="password" autoComplete={register?'new-password':'current-password'} value={form.password} onChange={change('password')} required minLength={register?8:1} placeholder="Enter password"/></label>
       {error && <div className="notice error"><CircleAlert size={15}/>{error}</div>}
       <button className="primary login-submit" disabled={busy}>{busy?'Please wait…':register?'Create account':'Sign in'} <ArrowUpRight size={15}/></button>
-    </form><p className="switch-auth">{register?'Already have an account?':'New to SQL Agent?'} <button className="text-button" onClick={()=>{setRegister(!register);setError('')}}>{register?'Sign in':'Create account'}</button></p></div></section>
+    </form>{(providers.google||providers.github)&&<div className="oauth-actions"><div className="oauth-divider"><span/>or<span/></div>{providers.google&&<button onClick={()=>window.location.assign('/auth/google/login')}>Continue with Google</button>}{providers.github&&<button onClick={()=>window.location.assign('/auth/github/login')}>Continue with GitHub</button>}</div>}<p className="switch-auth">{register?'Already have an account?':'New to SQL Agent?'} <button className="text-button" onClick={()=>{setRegister(!register);setError('')}}>{register?'Sign in':'Create account'}</button></p></div></section>
   </main>;
 }
 
@@ -102,7 +107,7 @@ function Workspace({user,onLogout}) {
   const [sqlText,setSqlText]=useState('SELECT 1 AS result;'),[result,setResult]=useState(null),[plan,setPlan]=useState(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[tab,setTab]=useState('Results'),[view,setView]=useState('editor');
   const [history,setHistory]=useState([]),[saved,setSaved]=useState([]),[selectedSaved,setSelectedSaved]=useState(null),[saveName,setSaveName]=useState(''),[saveOpen,setSaveOpen]=useState(false);
-  const [versions,setVersions]=useState([]),[prompt,setPrompt]=useState(''),[copilot,setCopilot]=useState(null),[sidebar,setSidebar]=useState(window.innerWidth > 650);
+  const [versions,setVersions]=useState([]),[prompt,setPrompt]=useState(''),[copilot,setCopilot]=useState(null),[aiConsent,setAiConsent]=useState(false),[sidebar,setSidebar]=useState(window.innerWidth > 650);
   const activeRef=useRef(active);activeRef.current=active;
   const base=active?'/workspace/'+active:'';
   const current=connections.find(c=>c.id===active);
@@ -136,9 +141,9 @@ function Workspace({user,onLogout}) {
     }catch(e){if(activeRef.current===id)setError(e.message)}finally{setBusy(false)}
   }
   async function askCopilot(e) {
-    e.preventDefault();if(!active||!prompt.trim()||busy)return;
+    e.preventDefault();if(!active||!prompt.trim()||busy||!aiConsent)return;
     const id=active;setBusy(true);setError('');setCopilot(null);
-    try {const data=await post('/agent/query',{query:prompt,connection_id:id});if(activeRef.current===id)setCopilot(data)}
+    try {const data=await post('/agent/query',{query:prompt,connection_id:id,allow_external_ai:true});if(activeRef.current===id)setCopilot(data)}
     catch(e){if(activeRef.current===id)setError(e.message)}finally{setBusy(false)}
   }
   function openSaved(query) {setSelectedSaved(query);setSaveName(query.name);setSqlText(query.sql);setVersions([]);setView('editor')}
@@ -158,7 +163,7 @@ function Workspace({user,onLogout}) {
   const tables=(schema?.tables||[]).filter(t=>t.name.toLowerCase().includes(search.toLowerCase())||t.columns.some(c=>c.name.toLowerCase().includes(search.toLowerCase())));
   const relations=(schema?.tables||[]).flatMap(t=>t.foreign_keys.map(f=>({...f,source:t.name})));
   return <div className="app-shell" onKeyDownCapture={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&view==='editor'){e.preventDefault();execute()}}}>
-    <header className="topbar"><Brand/><div className="topbar-divider"/><span className="breadcrumb"><Database size={14}/> {current?.connection_name||'No connection'}</span><div className="topbar-right"><span className="health"><span className="status-dot"/> Read-only mode</span><span className="avatar">{user.username?.[0]?.toUpperCase()||'U'}</span><span className="username">{user.username}</span><IconButton icon={LogOut} className="icon-button" aria-label="Sign out" onClick={onLogout}/></div></header>
+    <header className="topbar"><Brand/><div className="topbar-divider"/><span className="breadcrumb"><Database size={14}/> {current?.connection_name||'No connection'}</span><div className="topbar-right"><span className="health"><span className="status-dot"/> Read-only mode</span><span className="avatar">{user.username?.[0]?.toUpperCase()||'U'}</span><span className="username">{user.username}{user.role==='admin'?' · Admin':''}</span><IconButton icon={LogOut} className="icon-button" aria-label="Sign out" onClick={onLogout}/></div></header>
     <div className="work-area">
       <nav className="rail" aria-label="Workspace views"><IconButton icon={PanelLeft} className={sidebar?'rail-button active':'rail-button'} aria-label="Toggle database explorer" onClick={()=>setSidebar(!sidebar)}/><IconButton icon={Terminal} className={view==='editor'?'rail-button active':'rail-button'} aria-label="SQL editor" onClick={()=>setView('editor')}/><IconButton icon={Sparkles} className={view==='copilot'?'rail-button active':'rail-button'} aria-label="AI Copilot" onClick={()=>setView('copilot')}/><IconButton icon={Network} className={view==='relations'?'rail-button active':'rail-button'} aria-label="Relationships" onClick={()=>setView('relations')}/></nav>
       {sidebar && <aside className="sidebar"><div className="side-section"><div className="section-head"><span>CONNECTIONS</span><IconButton icon={Plus} className="icon-button" aria-label="Add database" onClick={()=>setConnectOpen(true)}/></div><div className="connection-select"><Server size={16}/><select aria-label="Select database" value={active??''} onChange={e=>setActive(Number(e.target.value)||null)}><option value="">Select a database</option>{connections.filter(c=>c.is_active).map(c=><option value={c.id} key={c.id}>{c.connection_name}</option>)}</select></div>{current&&<p className="host"><span className="status-dot"/>{current.connection_host}</p>}</div>
@@ -175,7 +180,7 @@ function Workspace({user,onLogout}) {
         {tab==='History'&&(history.length?<div className="list-wrap"><div className="list-actions"><span>Recent SQL queries</span><button onClick={async()=>{if(confirm('Clear query history for this connection?'))try{await api(base+'/history',{method:'DELETE'});refreshLists(active)}catch(e){setError(e.message)}}}>Clear history</button></div>{history.map(h=><button className="query-list-item" key={h.id} onClick={()=>{setSqlText(h.sql);setSelectedSaved(null)}}><span className={h.success?'good':'bad'}>{h.success?<Check size={16}/>:<CircleAlert size={16}/>}</span><code>{h.sql}</code><small>{formatTime(h.elapsed)}</small></button>)}</div>:<div className="empty"><History size={26}/><h3>No history yet</h3><p>Queries you run on this connection appear here.</p></div>)}
         {tab==='Saved'&&(saved.length?<div className="list-wrap">{saved.map(q=><div className="saved-row" key={q.id}><button className="query-list-item" onClick={()=>openSaved(q)}><FileText size={16}/><strong>{q.name}</strong><code>{q.sql}</code><small>v{q.version}</small></button><button onClick={()=>openVersions(q)}>Versions</button><IconButton icon={X} className="icon-button" aria-label={'Delete '+q.name} onClick={async()=>{if(confirm('Delete saved query?'))try{await api(base+'/saved/'+q.id,{method:'DELETE'});if(selectedSaved?.id===q.id)setSelectedSaved(null);refreshLists(active)}catch(e){setError(e.message)}}}/></div>)}</div>:<div className="empty"><Save size={26}/><h3>No saved queries</h3><p>Save a query to build your reusable SQL library.</p></div>)}
         {tab==='Versions'&&(versions.length?<div className="list-wrap">{versions.map(v=><button key={v.version} className="query-list-item" onClick={()=>setSqlText(v.sql)}><GitBranch size={16}/><strong>v{v.version}</strong><code>{v.sql}</code><small>{new Date(v.created_at).toLocaleDateString()}</small></button>)}</div>:<div className="empty"><GitBranch size={26}/><h3>Query versions</h3><p>Open a saved query's version history from the Saved tab.</p></div>)}</section></>}
-        {view==='copilot'&&<section className="copilot-panel"><div className="copilot-intro"><Sparkles size={30}/><h2>Ask your database</h2><p>Describe the data you need. The configured AI provider generates SQL, which must pass the same read-only policy.</p></div><form onSubmit={askCopilot}><label htmlFor="prompt">Your question</label><textarea id="prompt" value={prompt} onChange={e=>setPrompt(e.target.value)} placeholder="Show the top five products by revenue…" maxLength={1000}/><button className="primary" disabled={!active||busy||!prompt.trim()}><Sparkles size={15}/>{busy?'Thinking…':'Ask Copilot'}</button></form>{copilot&&<div className="copilot-answer"><p>{copilot.message}</p>{copilot.generated_sql&&<><pre>{copilot.generated_sql}</pre><button onClick={()=>{setSqlText(copilot.generated_sql);setSelectedSaved(null);setView('editor')}}>Open in SQL editor</button></>}{copilot.results&&<DataTable rows={copilot.results}/>}</div>}</section>}
+        {view==='copilot'&&<section className="copilot-panel"><div className="copilot-intro"><Sparkles size={30}/><h2>Ask your database</h2><p>Describe the data you need. The configured AI provider generates SQL, which must pass the same read-only policy.</p></div><form onSubmit={askCopilot}><label htmlFor="prompt">Your question</label><textarea id="prompt" value={prompt} onChange={e=>setPrompt(e.target.value)} placeholder="Show the top five products by revenue…" maxLength={1000}/><label className="consent"><input type="checkbox" checked={aiConsent} onChange={e=>setAiConsent(e.target.checked)}/> I allow my question and selected database schema to be sent to the configured AI providers.</label><button className="primary" disabled={!active||busy||!prompt.trim()||!aiConsent}><Sparkles size={15}/>{busy?'Thinking…':'Ask Copilot'}</button></form>{copilot&&<div className="copilot-answer"><p>{copilot.message}</p>{copilot.generated_sql&&<><pre>{copilot.generated_sql}</pre><button onClick={()=>{setSqlText(copilot.generated_sql);setSelectedSaved(null);setView('editor')}}>Open in SQL editor</button></>}{copilot.results&&<DataTable rows={copilot.results}/>}</div>}</section>}
         {view==='relations'&&<section className="results-panel relationship-panel"><h2>Foreign key relationships</h2>{relations.length?<div className="relationship-list">{relations.map((r,i)=><div className="relationship" key={i}><div><Table2 size={15}/><strong>{r.source}</strong><small>{r.columns.join(', ')}</small></div><div className="relationship-line"><span/> <GitBranch size={17}/> <span/></div><div><Table2 size={15}/><strong>{r.referred_table}</strong><small>{r.referred_columns.join(', ')}</small></div></div>)}</div>:<div className="empty"><Network size={30}/><h3>No foreign key relationships</h3><p>{active?'No declared foreign keys were found.':'Select a database first.'}</p></div>}</section>}
       </main>
     </div>
@@ -186,13 +191,22 @@ function Workspace({user,onLogout}) {
 }
 
 function App() {
-  const [user,setUser]=useState(null),[loading,setLoading]=useState(!!getToken());
+  const [user,setUser]=useState(null),[loading,setLoading]=useState(true);
+  const [logoutError,setLogoutError]=useState('');
   useEffect(()=>{
     const expire=()=>setUser(null);window.addEventListener('sessionexpired',expire);
-    if(getToken())api('/auth/me').then(setUser).catch(()=>sessionStorage.removeItem(TOKEN_KEY)).finally(()=>setLoading(false));
+    api('/auth/me').then(setUser).catch(()=>{}).finally(()=>setLoading(false));
     return()=>window.removeEventListener('sessionexpired',expire);
   },[]);
+  async function logout(){
+    try{await post('/auth/session/logout',{});setUser(null);setLogoutError('')}
+    catch(e){setLogoutError(e.message)}
+  }
   if(loading)return <div className="loading-screen"><Brand/><p>Opening workspace…</p></div>;
-  return user?<Workspace user={user} onLogout={()=>{sessionStorage.removeItem(TOKEN_KEY);setUser(null)}}/>:<Auth onAuth={setUser}/>;
+  return user?<><Workspace user={user} onLogout={logout}/>{logoutError&&<div role="alert" className="logout-error notice error">{logoutError}</div>}</>:<Auth onAuth={setUser}/>;
 }
 createRoot(document.getElementById('root')).render(<App/>);
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}

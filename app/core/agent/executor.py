@@ -7,9 +7,12 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from typing import Dict, Any, List, Optional
 import time
+import json
+import base64
 from app.utils.logger import get_logger
 from app.config import settings
 from app.core.sql_guard import inject_row_limit, MAX_RESULT_ROWS
+from app.core.metrics import SQL_EXECUTIONS
 from sqlglot.errors import SqlglotError
 
 logger = get_logger(__name__)
@@ -94,7 +97,14 @@ class SQLExecutor:
     # Primary execution with retry
     # ------------------------------------------------------------------
 
-    def execute_query(
+    def execute_query(self, sql, params=None, max_rows=MAX_RESULT_ROWS, *, timeout=None):
+        outcome = self._execute_query(sql, params, max_rows, timeout=timeout)
+        dialect = self.engine.dialect.name
+        SQL_EXECUTIONS.labels(dialect if dialect in {"sqlite", "postgresql"} else "other",
+                              "success" if outcome["success"] else "failure").inc()
+        return outcome
+
+    def _execute_query(
         self,
         sql: str,
         params: Optional[Dict[str, Any]] = None,
@@ -179,9 +189,31 @@ class SQLExecutor:
                 unique = f"{name}_{suffix}"
                 suffix += 1
             columns.append(unique)
-        rows = result.fetchmany(max_rows + 1)
-        truncated = len(rows) > max_rows
-        data = [dict(zip(columns, row)) for row in rows[:max_rows]]
+        data = []
+        total_bytes = 0
+        truncated = False
+        for row in result:
+            if len(data) >= max_rows:
+                truncated = True
+                break
+            normalized = []
+            for value in row:
+                if isinstance(value, bytes):
+                    value = "base64:" + base64.b64encode(value[:24000]).decode()
+                elif value is not None and not isinstance(value, (str, int, float, bool)):
+                    value = str(value)
+                if isinstance(value, str) and len(value) > 32768:
+                    value = value[:32768] + "…"
+                    truncated = True
+                if isinstance(value, float) and not (-float("inf") < value < float("inf")):
+                    value = str(value)
+                normalized.append(value)
+            record = dict(zip(columns, normalized))
+            total_bytes += len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
+            if total_bytes > 2 * 1024 * 1024:
+                truncated = True
+                break
+            data.append(record)
         return {"success": True, "data": data, "row_count": len(data), "columns": columns,
                 "execution_time": time.monotonic() - start, "truncated": truncated,
                 "error": None, "error_type": None,

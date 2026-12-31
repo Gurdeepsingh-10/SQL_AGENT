@@ -34,12 +34,26 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     CONNECTION_ENCRYPTION_KEY: str
+    AUTH_COOKIE_SECURE: bool = True
+    SESSION_EXPIRE_MINUTES: int = 480
     
     # Groq Configuration
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     GROQ_FAST_MODEL: str = "openai/gpt-oss-20b"
     
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = ""
+    GEMINI_FAST_MODEL: str = ""
+    LLM_ROUTING_MODE: str = "priority"
+
+    @field_validator("LLM_ROUTING_MODE")
+    @classmethod
+    def validate_routing_mode(cls, mode):
+        if mode not in {"priority", "round_robin"}:
+            raise ValueError("Routing mode must be priority or round_robin")
+        return mode
+
     # LangSmith Observability
     LANGSMITH_TRACING: str = "false"
     LANGSMITH_ENDPOINT: str = "https://api.smith.langchain.com"
@@ -57,6 +71,13 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [origin.strip() for origin in v.split(",")]
         return v
+
+    @field_validator("ALGORITHM")
+    @classmethod
+    def validate_signing_algorithm(cls, algorithm):
+        if algorithm != "HS256":
+            raise ValueError("Only HS256 is supported")
+        return algorithm
 
     @field_validator("SECRET_KEY", mode="after")
     @classmethod
@@ -117,6 +138,11 @@ class Settings(BaseSettings):
     ENABLE_DELETE_OPERATIONS: bool = False
     ENABLE_DDL_OPERATIONS: bool = False
     
+    # OAuth (optional; register the exact callback URLs with providers)
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/auth/google/callback"
+
     # GitHub OAuth (Optional)
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""

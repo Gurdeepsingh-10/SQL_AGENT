@@ -25,6 +25,7 @@ class AgentQueryRequest(BaseModel):
         None,
         description="Target database connection ID (uses default if not provided)"
     )
+    allow_external_ai: bool = Field(False, description="Explicit permission to send prompt/schema to configured external AI providers")
     confirmed: bool = Field(
         False,
         description="Set to True when the user has approved a DDL/DML confirmation modal"

@@ -1,34 +1,17 @@
-from typing import List, Dict
+"""Legacy helper uses the same bounded provider gateway as the main agent."""
 import json
-from groq import Groq
-import os
+from app.config import settings
+from app.core.llm_gateway import gateway, LLMUnavailable
 
-groq_client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
 
 class BatchNLPProcessor:
-    """Process multiple sub-queries in parallel."""
-    
-    def classify_multi_intent(self, query: str) -> List[Dict]:
-        """Detect and classify multiple intents in one query."""
-        decompose_prompt = f"""
-        Analyze this query and split it into independent sub-tasks if needed:
-        
-        "{query}"
-        
-        Return a JSON array of sub-tasks:
-        [
-            {{"intent": "QUERY", "query": "...", "depends_on": []}},
-            {{"intent": "QUERY", "query": "...", "depends_on": [0]}}
-        ]
-        
-        Only split if truly independent. Otherwise return single task.
-        """
-        
-        response = groq_client.chat.completions.create(
-            model="llama-3-70b-instruct",
-            messages=[{"role": "user", "content": decompose_prompt}],
-            temperature=0.0,
-            max_tokens=200
-        )
-        
-        return json.loads(response.choices[0].message.content)
+    def classify_multi_intent(self, query: str) -> list:
+        try:
+            result = gateway.complete(settings.GROQ_FAST_MODEL or settings.GROQ_MODEL, [
+                {"role": "system", "content": "Classify independent read-only SQL subtasks. Return a JSON array."},
+                {"role": "user", "content": query},
+            ], temperature=0.0, max_tokens=200)
+            parsed = json.loads(result)
+            return parsed if isinstance(parsed, list) else []
+        except (LLMUnavailable, ValueError):
+            return []

@@ -76,3 +76,16 @@ def test_duplicate_column_names_not_lost():
     result = SQLExecutor(engine).execute_query("SELECT 1 AS n, 2 AS n")
     assert result["data"] == [{"n": 1, "n_2": 2}]
     engine.dispose()
+
+
+def test_executor_limits_large_cells_and_binary():
+    engine=create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE blobs (data TEXT, payload BLOB)"))
+        connection.execute(text("INSERT INTO blobs VALUES (:data, :payload)"),
+                           {"data":"x"*100000, "payload":b"\xff\x00"})
+    result=SQLExecutor(engine).execute_query("SELECT data, payload FROM blobs")
+    assert result["success"] and result["truncated"]
+    assert len(result["data"][0]["data"]) <= 32769
+    assert result["data"][0]["payload"] == "base64:/wA="
+    engine.dispose()

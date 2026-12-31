@@ -2,14 +2,14 @@
 SQL Agent routes for natural language query processing.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from typing import List
 from app.database import get_db
 from app.schemas.agent import AgentQueryRequest, AgentQueryResponse, QueryHistoryResponse, QueryHistoryItem
 from app.models.user import User
 from app.models.query_history import QueryHistory
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_admin
 from app.core.agent.schema_inspector import SchemaInspector
 from app.core.agent.graph import graph, get_thread_id, reset_session, get_user_session_status
 from app.core.agent.nodes import current_engine_cv, _get_cached_inspector
@@ -35,8 +35,14 @@ async def process_query(
     """
     from app.models.user_connection import UserConnection
     from app.core.connection_manager import connection_manager
-    from datetime import datetime
+    from datetime import datetime, timezone
     
+    if not request.allow_external_ai:
+        raise HTTPException(400, "Explicit permission is required to send schema and prompt to configured AI providers")
+    from app.core.llm_gateway import gateway
+    if not gateway.providers():
+        return AgentQueryResponse(success=False, message="No AI provider configured. Use the manual SQL editor.")
+
     start_time = time.time()
     query_text = request.query
     connection_id = request.connection_id
@@ -80,7 +86,7 @@ async def process_query(
         target_engine = connection_manager.get_engine(target_connection.id, decrypted_url)
         
         # Update last_used_at
-        target_connection.last_used_at = datetime.utcnow()
+        target_connection.last_used_at = datetime.now(timezone.utc)
         db.commit()
     except Exception as e:
         logger.warning("Failed to connect to target database: %s", type(e).__name__)
@@ -101,40 +107,13 @@ async def process_query(
         # Set the current engine for the request context (used by graph nodes)
         token = current_engine_cv.set(target_engine)
 
-        # Get schema context — check memory cache first
-        from app.core.agent.memory_manager import memory_manager
-        connection_id = target_connection.id if target_connection else None
-
-        cached_snapshot = memory_manager.get_schema_snapshot(connection_id) if connection_id else None
-        if cached_snapshot:
-            schema_context = cached_snapshot.schema_context
-            logger.info(f"Using cached schema snapshot for connection {connection_id}")
-        else:
-            # Use cached inspector — same object reused by validate_sql, avoids double schema fetch
-            schema_inspector = _get_cached_inspector(target_engine)
-            schema_context = schema_inspector.get_schema_context_for_llm()
-            # Cache it in memory manager for future requests
-            if connection_id:
-                memory_manager.store_schema_snapshot(
-                    connection_id=connection_id,
-                    schema_context=schema_context,
-                    fingerprint=schema_inspector._schema_fingerprint or "",
-                    table_count=schema_inspector.get_full_schema().get("total_tables", 0),
-                )
-
-        # Get or create session memory
-        thread_id = get_thread_id(current_user.id, target_connection.id)
-        session = memory_manager.get_or_create_session(
-            user_id=current_user.id,
-            connection_id=target_connection.id,
-            thread_id=thread_id,
-        )
-
-        # Build memory context for the agent
-        mem_context = memory_manager.build_memory_context(
-            user_id=current_user.id,
-            thread_id=thread_id,
-        )
+        # Request metadata is isolated by engine; no cross-connection
+        # prompt snapshots or conversation checkpoints are reused.
+        connection_id = target_connection.id
+        schema_inspector = _get_cached_inspector(target_engine)
+        schema_context = schema_inspector.get_schema_context_for_llm()
+        thread_id = get_thread_id(current_user.id, connection_id)
+        mem_context = ""
 
         # Prepare graph inputs — CRITICAL: explicitly reset ALL per-turn mutable fields.
         # LangGraph MemorySaver restores the full previous checkpoint state.
@@ -185,35 +164,10 @@ async def process_query(
 
         intent = result_state.get("intent", "UNKNOWN")
         error = result_state.get("error")
+        if result_state.get("requires_re_reasoning") and not error:
+            error = "Unable to generate a valid query for this schema"
         sql_query = result_state.get("sql_query")
         sql_results = result_state.get("sql_results")
-
-        # Record in session memory
-        memory_manager.record_query_in_session(
-            thread_id=thread_id,
-            query=query_text,
-            intent=intent,
-            sql=sql_query,
-            success=error is None,
-            result_count=len(sql_results) if sql_results else 0,
-            error=error if error != "AMBIGUOUS_REQUEST" else None,
-        )
-
-        # Record successful patterns in long-term memory
-        if not error and sql_query and not result_state.get("sql_requires_confirmation") and sql_results is not None:
-            memory_manager.record_successful_pattern(
-                user_id=current_user.id,
-                query=query_text,
-                sql=sql_query,
-                intent=intent,
-            )
-
-        # Invalidate schema cache after DDL operations (belt-and-suspenders)
-        # The execute_sql node also does this, but we do it here too to ensure
-        # the route-level cache is always fresh after schema changes.
-        if intent == "DDL" and not error and connection_id:
-            memory_manager.invalidate_schema_snapshot(connection_id)
-            logger.info(f"Route: invalidated schema cache after DDL for connection {connection_id}")
 
         # Populate history
         history.intent = intent
@@ -293,8 +247,8 @@ async def process_query(
 
 @router.get("/history", response_model=QueryHistoryResponse)
 async def get_query_history(
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=10000),
     success_only: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -377,7 +331,7 @@ async def memory_status(
 
 @router.get("/cache/stats")
 async def cache_stats(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_admin)
 ):
     """
     Return in-memory cache statistics for NLP intent classification and SQL generation.

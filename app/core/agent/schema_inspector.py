@@ -138,7 +138,7 @@ class SchemaInspector:
             logger.debug(f"[SchemaInspector] Found {len(tables)} tables")
             return tables
         except Exception as e:
-            logger.error(f"[SchemaInspector] get_all_tables error: {e}")
+            logger.warning("Schema table listing failed")
             return []
 
     # ------------------------------------------------------------------
@@ -210,7 +210,7 @@ class SchemaInspector:
             }
 
         except Exception as e:
-            logger.error(f"[SchemaInspector] get_table_schema({table_name}) error: {e}")
+            logger.warning("Schema table inspection failed")
             return {"table_name": table_name, "columns": [], "row_count": 0,
                     "primary_keys": [], "foreign_keys": [], "indexed_columns": []}
 
@@ -240,15 +240,6 @@ class SchemaInspector:
         # ── Fingerprint check: detects DDL changes ─────────────────────────
         current_tables = self.get_all_tables()
         current_fp = self._compute_fingerprint(current_tables)
-
-        if (
-            not force_refresh
-            and self._schema_cache is not None
-            and current_fp == self._schema_fingerprint
-        ):
-            logger.debug("[SchemaInspector] Returning fingerprint-validated cache")
-            self._cache_timestamp = now  # refresh TTL
-            return self._schema_cache
 
         logger.info(
             f"[SchemaInspector] Building full schema for {len(current_tables)} tables "
@@ -292,7 +283,7 @@ class SchemaInspector:
                             }
                         )
             except Exception as e:
-                logger.error(f"[SchemaInspector] Failed parallel fetch for {table}: {e}")
+                logger.warning("Schema metadata fetch failed")
 
         self._schema_cache = schema
         self._schema_fingerprint = current_fp
@@ -578,7 +569,7 @@ class SchemaInspector:
                 result = conn.execute(text(f"SELECT COUNT(*) FROM {quoted}"))
                 return result.scalar() or 0
         except Exception as e:
-            logger.warning(f"[SchemaInspector] Row count failed for {table_name}: {e}")
+            logger.warning("Schema row count failed")
             return 0
 
     def _batch_get_row_counts(self, table_names: List[str]) -> Dict[str, int]:

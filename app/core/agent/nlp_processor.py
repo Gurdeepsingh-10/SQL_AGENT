@@ -11,7 +11,7 @@ Enhancements over v1:
 - Retry logic with exponential backoff on Groq API failures
 """
 
-from groq import Groq
+from app.core.llm_gateway import gateway, LLMGateway, LLMUnavailable
 from typing import Dict, Any, List, Optional
 from app.config import settings
 from app.utils.logger import get_logger
@@ -151,8 +151,8 @@ def _extract_json(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _call_groq_with_retry(
-    client: Groq,
+def _call_llm(
+    client: LLMGateway,
     model: str,
     messages: List[Any],
     temperature: float = 0.1,
@@ -162,33 +162,10 @@ def _call_groq_with_retry(
     Call Groq API with exponential backoff retry on transient failures.
     Returns the response text or None on permanent failure.
     """
-    for attempt in range(_MAX_RETRIES):
-        try:
-            response = client.chat.completions.create(
-                model=model,
-                messages=messages,  # type: ignore[arg-type]
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-            content = response.choices[0].message.content
-            return content.strip() if content is not None else None
-        except Exception as e:
-            err_str = str(e).lower()
-            is_transient = any(
-                kw in err_str
-                for kw in ("rate_limit", "timeout", "503", "502", "connection")
-            )
-            if is_transient and attempt < _MAX_RETRIES - 1:
-                delay = _RETRY_BASE_DELAY * (2 ** attempt)
-                logger.warning(
-                    f"[NLPProcessor] Groq transient error (attempt {attempt+1}): {e}. "
-                    f"Retrying in {delay:.1f}s"
-                )
-                time.sleep(delay)
-            else:
-                logger.error(f"[NLPProcessor] Groq permanent error: {e}")
-                return None
-    return None
+    try:
+        return client.complete(model=model, messages=messages, temperature=temperature, max_tokens=max_tokens)
+    except LLMUnavailable:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +181,7 @@ class NLPProcessor:
     """
 
     def __init__(self):
-        self.client = Groq(api_key=settings.GROQ_API_KEY)
+        self.client = gateway
         self.model = settings.GROQ_MODEL
         self.fast_model = settings.GROQ_FAST_MODEL or settings.GROQ_MODEL
 
@@ -232,7 +209,7 @@ class NLPProcessor:
 
         for pattern, intent, confidence in _FAST_INTENT_RULES:
             if pattern.search(q):
-                logger.debug(f"[NLPProcessor] Fast-path intent={intent} for: {q[:60]}")
+                logger.debug("Fast-path intent=%s", intent)
                 return {
                     "intent": intent,
                     "confidence": confidence,
@@ -316,13 +293,6 @@ class NLPProcessor:
         if conversation_history and self._needs_coreference(query):
             resolved_query = self._resolve_coreferences(query, conversation_history, schema_context) or query
 
-        # ── 3. Response cache ─────────────────────────────────────────────
-        cache_key = self._cache_key(resolved_query, schema_context)
-        cached = self._cache_get(cache_key)
-        if cached is not None:
-            logger.debug(f"[NLPProcessor] Cache hit for: {query[:60]}")
-            return cached
-
         # ── 4. LLM call ───────────────────────────────────────────────────
         history_section = ""
         if conversation_history:
@@ -373,7 +343,7 @@ Return ONLY this JSON:
     "sub_tasks": []
 }}"""
 
-        raw = _call_groq_with_retry(
+        raw = _call_llm(
             self.client,
             selected_model,
             [
@@ -395,7 +365,7 @@ Return ONLY this JSON:
 
         result = _extract_json(raw)
         if not result:
-            logger.warning(f"[NLPProcessor] Could not parse JSON from: {raw[:200]}")
+            logger.warning("AI intent response could not be parsed")
             return self._fallback_intent(query)
 
         intent = result.get("intent", INTENT_UNKNOWN)
@@ -422,7 +392,7 @@ Return ONLY this JSON:
         }
 
         # Cache the result for future identical queries
-        self._cache_set(cache_key, final_result)
+        # Content-bearing intent cache intentionally disabled.
         return final_result
 
     # ------------------------------------------------------------------
@@ -445,7 +415,7 @@ Return ONLY this JSON:
             query, intent, schema_context, conversation_history
         )
 
-        raw = _call_groq_with_retry(
+        raw = _call_llm(
             self.client,
             self.model,
             [
@@ -520,7 +490,7 @@ If the query is already self-contained, return it unchanged.
 
 Return ONLY the rewritten query as a plain string (no JSON, no explanation)."""
 
-        raw = _call_groq_with_retry(
+        raw = _call_llm(
             self.client,
             self.model,
             [
@@ -535,7 +505,7 @@ Return ONLY the rewritten query as a plain string (no JSON, no explanation)."""
         )
 
         if raw and len(raw) > 5:
-            logger.debug(f"[NLPProcessor] Coreference: '{query}' → '{raw}'")
+            logger.debug("Coreference resolved")
             return raw.strip().strip('"').strip("'")
         return query
 

@@ -9,8 +9,13 @@ PUBLIC = {
     ("GET", "/"),
     ("GET", "/health"),
     ("GET", "/legacy"),
+    ("GET", "/sw.js"),
     ("POST", "/auth/register"),
     ("POST", "/auth/login"),
+    ("POST", "/auth/session/login"),
+    ("GET", "/auth/providers"),
+    ("GET", "/auth/google/login"),
+    ("GET", "/auth/google/callback"),
     ("GET", "/auth/github/login"),
     ("GET", "/auth/github/callback"),
 }

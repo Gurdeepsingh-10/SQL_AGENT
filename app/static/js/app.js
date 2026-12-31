@@ -587,6 +587,7 @@ async function _sendQuery(queryText, confirmed = false) {
         return;
     }
 
+    if (!window.confirm("Allow this question and database schema to be sent to the configured AI providers?")) return;
     const loadingId = addMessage("agent", "Processing…");
 
     try {
@@ -599,7 +600,8 @@ async function _sendQuery(queryText, confirmed = false) {
             body: JSON.stringify({
                 query: queryText,
                 connection_id: currentConnectionId,
-                confirmed: confirmed,
+                confirmed: false,
+                allow_external_ai: true,
             })
         });
 

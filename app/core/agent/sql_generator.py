@@ -12,7 +12,7 @@ Enhancements over v1:
 - SQL explanation generation for user transparency
 """
 
-from groq import Groq
+from app.core.llm_gateway import gateway, LLMGateway, LLMUnavailable
 from typing import Dict, Any, List, Optional
 from app.config import settings
 from app.utils.logger import get_logger
@@ -111,40 +111,17 @@ COMMON_SQL_RULES = """General SQL rules:
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _call_groq_with_retry(
-    client: Groq,
+def _call_llm(
+    client: LLMGateway,
     model: str,
     messages: List[Any],
     temperature: float = 0.1,
     max_tokens: int = 1200,
 ) -> Optional[str]:
-    for attempt in range(_MAX_RETRIES):
-        try:
-            response = client.chat.completions.create(
-                model=model,
-                messages=messages,  # type: ignore[arg-type]
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-            content = response.choices[0].message.content
-            return content.strip() if content is not None else None
-        except Exception as e:
-            err_str = str(e).lower()
-            is_transient = any(
-                kw in err_str
-                for kw in ("rate_limit", "timeout", "503", "502", "connection")
-            )
-            if is_transient and attempt < _MAX_RETRIES - 1:
-                delay = _RETRY_BASE_DELAY * (2 ** attempt)
-                logger.warning(
-                    f"[SQLGenerator] Groq transient error (attempt {attempt+1}): {e}. "
-                    f"Retrying in {delay:.1f}s"
-                )
-                time.sleep(delay)
-            else:
-                logger.error(f"[SQLGenerator] Groq permanent error: {e}")
-                return None
-    return None
+    try:
+        return client.complete(model=model, messages=messages, temperature=temperature, max_tokens=max_tokens)
+    except LLMUnavailable:
+        return None
 
 
 def _clean_sql(sql: str, intent: str = "", dialect: str = "") -> Optional[str]:
@@ -188,7 +165,7 @@ class SQLGenerator:
     """
 
     def __init__(self):
-        self.client = Groq(api_key=settings.GROQ_API_KEY)
+        self.client = gateway
         self.model = settings.GROQ_MODEL
         self.fast_model = settings.GROQ_FAST_MODEL or settings.GROQ_MODEL
 
@@ -215,21 +192,6 @@ class SQLGenerator:
              "dialect": str, "passes": int, "requires_parameters": bool, "error": Optional[str]}
         """
         dialect = dialect.lower() if dialect else "sqlite"
-
-        # ── Check SQL cache ──────────────────────────────────────────────
-        cache_key = hashlib.md5(
-            f"{query.strip().lower()}|{intent}|{dialect}|{schema_context[:400]}".encode()
-        ).hexdigest()
-        # Never cache INSERT statements — repeating the same INSERT causes UniqueViolation
-        if intent != "INSERT" and cache_key in _SQL_CACHE:
-            cached_sql = _SQL_CACHE[cache_key]
-            logger.debug(f"[SQLGenerator] Cache hit for: {query[:60]}")
-            return {
-                "sql": cached_sql, "intent": intent, "confidence": 0.95,
-                "reasoning": reasoning, "dialect": dialect, "passes": 0,
-                "requires_parameters": self._check_requires_parameters(cached_sql),
-                "error": None,
-            }
 
         # ── Single-pass generation ─────────────────────────────────────────
         candidate = self._pass1_generate(query, intent, entities, schema_context, dialect, reasoning, last_sql_context)
@@ -281,16 +243,7 @@ class SQLGenerator:
                 "error": "Failed to clean SQL candidate",
             }
 
-        logger.info(
-            f"[SQLGenerator] Generated SQL (dialect={dialect}): "
-            f"{final_sql[:120]}..."
-        )
-
-        # Cache successful results
-        if len(_SQL_CACHE) >= _SQL_CACHE_MAX:
-            oldest = next(iter(_SQL_CACHE))
-            del _SQL_CACHE[oldest]
-        _SQL_CACHE[cache_key] = final_sql
+        logger.info("SQL generated for dialect %s", dialect)
 
         return {
             "sql": final_sql,
@@ -336,7 +289,7 @@ class SQLGenerator:
 
         selected_model = self._select_model(query, intent)
 
-        raw = _call_groq_with_retry(
+        raw = _call_llm(
             self.client,
             selected_model,
             [
@@ -391,7 +344,7 @@ If corrections are needed, return the corrected SQL.
 
 Return ONLY the SQL query, nothing else."""
 
-        raw = _call_groq_with_retry(
+        raw = _call_llm(
             self.client,
             self.model,
             [
@@ -441,7 +394,7 @@ Optimization checklist:
 
 Return ONLY the optimized SQL query."""
 
-        raw = _call_groq_with_retry(
+        raw = _call_llm(
             self.client,
             self.model,
             [
@@ -474,7 +427,7 @@ Provide a brief, clear explanation of:
 
 Use simple language. Avoid technical jargon."""
 
-        raw = _call_groq_with_retry(
+        raw = _call_llm(
             self.client,
             self.model,
             [

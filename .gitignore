@@ -63,3 +63,5 @@ venv
 
 frontend/node_modules/
 app/static/workspace/
+
+local-data/
