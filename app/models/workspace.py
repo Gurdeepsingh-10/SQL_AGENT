@@ -36,3 +36,24 @@ class SavedQueryVersion(Base):
     name = Column(String(120), nullable=False)
     sql = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class WorkspaceDashboard(Base):
+    __tablename__ = "workspace_dashboards"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    connection_id = Column(Integer, ForeignKey("user_connections.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    definition = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class BusinessMetric(Base):
+    __tablename__ = "workspace_business_metrics"
+    __table_args__ = (UniqueConstraint("connection_id", "name"),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    connection_id = Column(Integer, ForeignKey("user_connections.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    description = Column(String(500), nullable=False)
+    sql = Column(Text, nullable=False)

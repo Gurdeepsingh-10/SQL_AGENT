@@ -2,8 +2,8 @@
 
 - Original remote master: 9164d91a5e40e0adf75914cd40fcadf2718ac810.
 - Working branch: revival/production-v2. Do not merge, deploy or modify the live database without review.
-- GitHub write access was blocked (403 from branch creation). Work is committed locally. Apply the exported Git patch on the exact baseline if the branch has not been pushed.
-- Initial offline baseline: 71 passed, 3 failed, 2 strict xfailed. Final offline suite: 128 passing tests. React production build: passed; npm audit reported zero known vulnerabilities. The first Python dependency audit found issues in python-jose and ecdsa; replacing them with PyJWT and removing the unused vulnerable dependencies produced a clean second pip-audit scan. These scans are not a complete security assessment.
+- GitHub write access restored. The branch is synced by verified GitHub tree/commit operations; draft PR #4 is open.
+- Initial offline baseline: 71 passed, 3 failed, 2 strict xfailed. Final offline suite: 131 passing tests. React production build: passed; npm audit reported zero known vulnerabilities. The first Python dependency audit found issues in python-jose and ecdsa; replacing them with PyJWT and removing the unused vulnerable dependencies produced a clean second pip-audit scan. These scans are not a complete security assessment.
 - No live production credentials, external LLM requests, OAuth sessions or user databases were used.
 
 ## Completed or partially delivered
@@ -19,19 +19,19 @@
 | Multi-database adapters | PostgreSQL and opt-in local SQLite. SQLite runtime-verified; live PostgreSQL integration pending. |
 | Professional SQL editor | React CodeMirror with dialect-aware completion, run, explain and result table. |
 | Database explorer | Default-schema first 100 tables, columns, PK/FK, connection selection. Schema pagination and multi-schema browsing pending. |
-| Interactive ER diagrams | Foreign-key relationship list/cards; no full navigable graph yet. |
+| Interactive ER diagrams | Interactive focusable foreign-key graph; bounded table overview, focus and editor navigation. Browser smoke test pending. |
 | Saved queries and history | Owner + connection scoped. Version snapshots and optimistic concurrency. |
-| Query performance advisor | Safe EXPLAIN (no ANALYZE); automatic diagnostic/optimization suggestions pending. |
+| Query performance advisor | Safe EXPLAIN (no ANALYZE) with scan/sort/join suggestions; estimates only. |
 | AI SQL Copilot | Existing natural-language agent now uses gateway and requires explicit external-provider consent; mocked end-to-end test passes. |
-| Database health analysis | Real internal readiness check and target dashboard telemetry; deeper performance/health analysis pending. |
-| Data quality analysis | Pending. |
-| Natural language business analytics | Basic natural-language query execution; business metrics and semantics pending. |
-| Automatic visualizations | Existing legacy chart pathway; new React UI currently displays tables, not automatic chart generation. |
-| Saved dashboards | Pending. |
-| CSV and Excel analysis | Pending. |
-| Import and export | CSV export with spreadsheet formula escaping; import/Excel pending. |
-| Semantic business layer | Pending. |
-| AI-generated reports | Pending. |
+| Database health analysis | Read-only connectivity latency probe, readiness and telemetry; capacity analysis pending. |
+| Data quality analysis | Sample-bounded null, distinct, duplicate, empty and numeric statistics. Full-table profiling pending. |
+| Natural language business analytics | Natural-language query execution and saved metric definitions; automatic semantic grounding pending. |
+| Automatic visualizations | Automatic bar/scatter suggestions for suitable result sets; rendered in React analytics. |
+| Saved dashboards | Connection-owned query tiles (up to four via API), saved and rerunnable; React single-tile creation. |
+| CSV and Excel analysis | In-memory, size-bounded CSV and first-sheet XLSX profiling; formula values are not evaluated. |
+| Import and export | CSV export with spreadsheet formula escaping; XLSX export and file analysis import. Writing uploaded files into a target remains disabled. |
+| Semantic business layer | Named read-only metric definitions and execution; automatic semantic grounding pending. |
+| AI-generated reports | Explicitly consented aggregate-statistics reporting, no raw rows sent. External provider test pending. |
 | Progressive Web App | Manifest, installation icons, safe offline fallback. Installation/browser testing pending. |
 | CLI tool | Python CLI for connection/schema/query/explain/history/saved. Live remote CLI tests pending. |
 | Local LLM integration | Pending. |
@@ -40,7 +40,7 @@
 | Scheduled database tasks | Pending. |
 | API access | Authenticated FastAPI routes and legacy bearer JWT. Scoped service API keys pending. |
 | Database migration assistant | Pending. |
-| Cross-database SQL conversion | Pending. |
+| Cross-database SQL conversion | Strict single-statement SQLGlot translation among PostgreSQL, SQLite, MySQL and DuckDB. Review semantics before execution. |
 | Version-controlled SQL queries | Saved query versions and conflict checks implemented. Git integration pending. |
 | Docker | Multi-stage Dockerfile with non-root runtime and readiness healthcheck. Docker build/runtime unverified in this environment. |
 | CI/CD | Windows/Linux test and frontend build workflow. CI has not run on GitHub; deployment intentionally unconfigured. |
@@ -49,7 +49,7 @@
 | Background task queues | Pending. |
 | Horizontal load balancing | Pending; DB sessions are persisted, but distributed rate limiting, coordination and worker-scale verification remain. |
 | Automated security scanning | pip-audit and npm audit CI job configured; both run locally with zero known findings after the JWT dependency replacement. Independent SAST and penetration testing pending. |
-| Comprehensive test suite | 128 tests passed offline; real PostgreSQL, provider OAuth, frontend browser and distributed infrastructure tests remain. |
+| Comprehensive test suite | 131 tests passed offline; real PostgreSQL, provider OAuth, frontend browser and distributed infrastructure tests remain. |
 
 ## Release gates and next implementation order
 
