@@ -117,3 +117,19 @@ pre{background:var(--surface);color:var(--text);overflow:auto;white-space:pre-wr
 .intent-chart{max-width:650px;margin-top:22px}
 @media(max-width:950px){.topbar{gap:16px;padding:0 14px}.legacy-nav{gap:14px}.legacy-nav button{font-size:14px}.brand strong{font-size:24px}.main-panel{padding:19px}.assistant-workspace{padding:16px}.username{display:none}.sidebar{width:225px}}
 @media(max-width:650px){.topbar{height:auto;min-height:70px;flex-wrap:wrap;gap:6px;padding:9px 12px}.legacy-nav{order:3;width:100%;justify-content:space-between;overflow:auto}.legacy-nav button{white-space:nowrap;font-size:13px}.brand strong{font-size:24px}.topbar-right{margin-left:auto}.assistant-top{flex-direction:column}.assistant-top h2{font-size:25px}.main-panel{padding:10px}.assistant-workspace{padding:10px;min-height:calc(100vh - 184px)}.suggestion-grid{grid-template-columns:1fr}.prompt-wrap{flex-direction:column;align-items:stretch}.prompt-wrap button{align-self:flex-end}.chat-user{max-width:95%}.sidebar{width:210px}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metric-block strong{font-size:21px}}
+/* Keep the Playground header and composer in view; only chat history scrolls. */
+.assistant-workspace{height:calc(100dvh - 164px);min-height:500px;gap:12px}
+.assistant-top,.chat-composer,.provider-reminder{flex-shrink:0}
+.provider-reminder{align-items:center;flex-wrap:wrap;gap:9px}
+.provider-reminder>div{flex:1 1 180px}
+.provider-reminder p{margin:0;color:var(--muted)}
+.provider-reminder button{margin-left:auto}
+.provider-onboarding{max-height:190px;flex-shrink:0;overflow:auto}
+.chat-transcript{min-height:70px;overflow:auto;overscroll-behavior:contain;padding:2px 6px 7px 1px}
+.assistant-welcome{padding:10px 12px}
+.assistant-welcome h3{font-size:25px}
+.assistant-welcome p{font-size:13px}
+.suggestion-grid{margin-top:13px;gap:8px}
+.suggestion-grid button{min-height:48px;padding:9px}
+.prompt-wrap textarea{min-height:62px}
+@media(max-width:650px){.assistant-workspace{height:auto;min-height:calc(100dvh - 184px)}.chat-transcript{max-height:65vh;min-height:200px}.provider-reminder{align-items:flex-start}.provider-onboarding{max-height:240px}}
