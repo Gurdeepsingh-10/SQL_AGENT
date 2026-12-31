@@ -14,7 +14,7 @@ from app.database import init_db
 from app.api.deps import require_admin
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from app.core.middleware import log_requests_middleware, error_handler_middleware, setup_cors
-from app.api.routes import auth, agent, connections, dashboard, workspace, analytics, files, mutations
+from app.api.routes import auth, agent, connections, dashboard, workspace, analytics, files, mutations, providers, api_keys, teams
 from app.utils.logger import get_logger
 from app.utils.redact import redact_database_url
 
@@ -59,6 +59,9 @@ app.include_router(workspace.router)
 app.include_router(analytics.router)
 app.include_router(files.router)
 app.include_router(mutations.router)
+app.include_router(providers.router)
+app.include_router(api_keys.router)
+app.include_router(teams.router)
 app.include_router(agent.router)
 app.include_router(connections.router)  # Already has /connections prefix
 app.include_router(dashboard.router, prefix="/dashboard", tags=["Dashboard"])

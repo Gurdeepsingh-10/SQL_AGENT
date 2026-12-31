@@ -17,8 +17,13 @@ def get_current_user(
 ) -> User:
     # Explicit bearer credentials are retained for the CLI/legacy API.
     if credentials is not None:
-        email = decode_access_token(credentials.credentials)
-        user = db.query(User).filter_by(email=email).first() if email else None
+        if credentials.credentials.startswith("sqla_"):
+            from app.core.api_keys import authenticate_api_key
+            user_id = authenticate_api_key(request, db, credentials.credentials)
+            user = db.get(User, user_id) if user_id is not None else None
+        else:
+            email = decode_access_token(credentials.credentials)
+            user = db.query(User).filter_by(email=email).first() if email else None
     else:
         user_id = authenticate_session(request, db)
         user = db.get(User, user_id) if user_id is not None else None

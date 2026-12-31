@@ -33,3 +33,13 @@ class RoleAssignment(Base):
     __tablename__ = "user_roles"
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     role = Column(String(20), nullable=False, default="user")
+
+
+class ServiceAPIKey(Base):
+    __tablename__ = "service_api_keys"
+    id = Column(Integer, primary_key=True)
+    token_hash = Column(String(64), unique=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    label = Column(String(120), nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False)

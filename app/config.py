@@ -46,6 +46,19 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = ""
     GEMINI_FAST_MODEL: str = ""
     LLM_ROUTING_MODE: str = "priority"
+    LOCAL_LLM_URL: str = ""
+    LOCAL_LLM_MODEL: str = ""
+    LOCAL_LLM_API_KEY: str = ""
+
+    @field_validator("LOCAL_LLM_URL")
+    @classmethod
+    def validate_local_llm_url(cls, value):
+        if value:
+            from urllib.parse import urlparse
+            url = urlparse(value)
+            if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password or url.query or url.fragment:
+                raise ValueError("LOCAL_LLM_URL must be an operator-configured HTTP(S) chat-completions endpoint")
+        return value
 
     @field_validator("LLM_ROUTING_MODE")
     @classmethod

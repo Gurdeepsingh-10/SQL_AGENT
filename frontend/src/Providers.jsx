@@ -1,0 +1,10 @@
+import React,{useEffect,useState} from 'react';
+
+export default function Providers({api,mode,onMode}) {
+ const [status,setStatus]=useState(null),[groq,setGroq]=useState(''),[gemini,setGemini]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ async function refresh(){setStatus(await api('/providers/status'))}
+ useEffect(()=>{refresh().catch(e=>setError(e.message))},[]);
+ async function save(provider,key){setBusy(true);setError('');try{await api('/providers/keys/'+provider,{method:'PUT',body:JSON.stringify({api_key:key})});provider==='groq'?setGroq(''):setGemini('');await refresh()}catch(e){setError(e.message)}finally{setBusy(false)}}
+ async function remove(provider){setBusy(true);setError('');try{await api('/providers/keys/'+provider,{method:'DELETE'});await refresh()}catch(e){setError(e.message)}finally{setBusy(false)}}
+ return <div className="provider-settings"><label>AI provider<select value={mode} onChange={e=>onMode(e.target.value)}><option value="server">Server-configured providers</option><option value="personal">My API keys</option><option value="local" disabled={!status?.local}>Operator-configured local model</option></select></label>{mode==='personal'&&<><p className="muted">Personal keys are encrypted. Requests use only your configured keys, never the shared credentials. Models are configured by the operator.</p>{[['groq',groq,setGroq],['gemini',gemini,setGemini]].map(([provider,key,set])=><div className="analytics-actions" key={provider}><label>{provider}<input type="password" autoComplete="off" placeholder={status?.personal[provider]?'Key configured':'Enter API key'} value={key} onChange={e=>set(e.target.value)}/></label><button type="button" disabled={busy||key.length<8} onClick={()=>save(provider,key)}>Save</button><button type="button" disabled={busy||!status?.personal[provider]} onClick={()=>remove(provider)}>Revoke</button></div>)}</>}{mode==='local'&&<p className="muted">Local model: {status?.models.local||'not configured'}. No cloud-provider fallback.</p>}{error&&<div role="alert" className="notice error">{error}</div>}</div>
+}

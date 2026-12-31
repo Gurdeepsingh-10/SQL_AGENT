@@ -61,7 +61,7 @@ async def log_requests_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    if request.url.path.startswith(("/auth", "/agent", "/connections", "/dashboard", "/workspace", "/analytics", "/files", "/mutations")):
+    if request.url.path.startswith(("/auth", "/agent", "/connections", "/dashboard", "/workspace", "/analytics", "/files", "/mutations", "/providers", "/api-keys", "/teams")):
         response.headers["Cache-Control"] = "no-store"
     return response
 

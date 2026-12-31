@@ -39,8 +39,10 @@ async def process_query(
     
     if not request.allow_external_ai:
         raise HTTPException(400, "Explicit permission is required to send schema and prompt to configured AI providers")
-    from app.core.llm_gateway import gateway
-    if not gateway.providers():
+    from app.core.llm_gateway import gateway, provider_scope
+    from app.api.routes.providers import choose_providers
+    providers = choose_providers(db, current_user, request.provider_mode)
+    if providers is None and not gateway.providers():
         return AgentQueryResponse(success=False, message="No AI provider configured. Use the manual SQL editor.")
 
     start_time = time.time()
@@ -154,10 +156,11 @@ async def process_query(
         }
 
         # Invoke LangGraph
-        result_state = await graph.ainvoke(
-            inputs,
-            config={"configurable": {"thread_id": thread_id}}
-        )
+        with provider_scope(providers):
+            result_state = await graph.ainvoke(
+                inputs,
+                config={"configurable": {"thread_id": thread_id}}
+            )
 
         # Process results
         execution_time = time.time() - start_time

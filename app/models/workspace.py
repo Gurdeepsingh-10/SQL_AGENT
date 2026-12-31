@@ -82,3 +82,12 @@ class MutationApproval(Base):
     affected_rows = Column(Integer, nullable=True)
     expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class PersonalLLMKey(Base):
+    __tablename__ = "personal_llm_keys"
+    __table_args__ = (UniqueConstraint("user_id", "provider"),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider = Column(String(20), nullable=False)
+    encrypted_key = Column(Text, nullable=False)
