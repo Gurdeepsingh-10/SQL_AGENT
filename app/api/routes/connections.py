@@ -229,12 +229,12 @@ async def delete_connection(
     # Close cached engine
     connection_manager.close_connection(connection_id)
     
-    from app.models.workspace import WorkspaceHistory, SavedQuery, SavedQueryVersion, WorkspaceDashboard, BusinessMetric
+    from app.models.workspace import WorkspaceHistory, SavedQuery, SavedQueryVersion, WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential
     saved_ids = db.query(SavedQuery.id).filter_by(connection_id=connection.id, user_id=current_user.id)
     db.query(SavedQueryVersion).filter(SavedQueryVersion.query_id.in_(saved_ids)).delete(synchronize_session=False)
     db.query(SavedQuery).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
     db.query(WorkspaceHistory).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
-    for model in (WorkspaceDashboard, BusinessMetric):
+    for model in (WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential):
         db.query(model).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
     db.delete(connection)
     db.commit()

@@ -129,6 +129,8 @@ class Settings(BaseSettings):
     # Destination policy (private networks and local files are opt-in only).
     ALLOW_PRIVATE_TARGET_DATABASES: bool = False
     LOCAL_SQLITE_DIRECTORY: str = ""
+    ENABLE_SQL_MUTATIONS: bool = False
+    WRITE_SQLITE_DIRECTORY: str = ""
     TARGET_POSTGRES_PORTS: str = "5432"
 
     # SQL Agent Settings

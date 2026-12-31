@@ -57,3 +57,28 @@ class BusinessMetric(Base):
     name = Column(String(120), nullable=False)
     description = Column(String(500), nullable=False)
     sql = Column(Text, nullable=False)
+
+
+class WriteCredential(Base):
+    __tablename__ = "workspace_write_credentials"
+    connection_id = Column(Integer, ForeignKey("user_connections.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    encrypted_url = Column(Text, nullable=False)
+    revision = Column(String(32), nullable=False)
+
+
+class MutationApproval(Base):
+    __tablename__ = "workspace_mutation_approvals"
+    id = Column(Integer, primary_key=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    connection_id = Column(Integer, ForeignKey("user_connections.id", ondelete="CASCADE"), nullable=False, index=True)
+    credential_revision = Column(String(32), nullable=False)
+    read_fingerprint = Column(String(64), nullable=False)
+    sql = Column(Text, nullable=False)
+    kind = Column(String(24), nullable=False)
+    risk = Column(String(16), nullable=False)
+    status = Column(String(24), nullable=False, default="pending")
+    affected_rows = Column(Integer, nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
