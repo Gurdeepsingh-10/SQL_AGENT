@@ -227,7 +227,7 @@ class NLPProcessor:
     @staticmethod
     def _cache_key(query: str, schema_context: str) -> str:
         raw = f"{query.strip().lower()}|{schema_context[:500]}"
-        return hashlib.md5(raw.encode()).hexdigest()
+        return hashlib.sha256(raw.encode()).hexdigest()
 
     @staticmethod
     def _cache_get(key: str) -> Optional[Dict[str, Any]]:

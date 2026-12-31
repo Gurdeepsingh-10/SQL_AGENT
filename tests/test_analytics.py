@@ -68,6 +68,11 @@ def test_analytics_isolation_and_execution(client, tmp_path, monkeypatch):
     assert client.post(prefix + "/metrics", headers=owner, json=metric).status_code == 409
     assert client.post(prefix + f"/metrics/{mid}/run", headers=owner).json()["result"]["data"] == [{"revenue": 30}]
     assert client.post(prefix + "/report", headers=owner, json=query).status_code == 400
+    draft = client.post(prefix + "/import-draft", headers=owner, json={"table": "sales", "columns": ["category", "amount"], "rows": [["a'); DROP TABLE sales;--", 7]]})
+    assert draft.status_code == 200, draft.text
+    from app.core.mutations import validate_mutation
+    assert validate_mutation(draft.json()["sql"], "sqlite", False)[2] == "Insert"
+    assert client.post(prefix + "/import-draft", headers=other, json={"table": "sales", "columns": ["category"], "rows": [["x"]]}).status_code == 404
     export = client.post(prefix + "/export-xlsx", headers=owner, json=query)
     assert export.status_code == 200
     assert load_workbook(io.BytesIO(export.content)).active["B2"].value == 10

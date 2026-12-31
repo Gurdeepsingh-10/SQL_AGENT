@@ -72,7 +72,9 @@ async def log_requests_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    if request.url.path.startswith(("/auth", "/agent", "/connections", "/dashboard", "/workspace", "/analytics", "/files", "/mutations", "/providers", "/api-keys", "/teams", "/jobs")):
+    if request.url.scheme == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    if request.url.path.startswith(("/auth", "/agent", "/connections", "/dashboard", "/workspace", "/analytics", "/files", "/mutations", "/providers", "/api-keys", "/teams", "/jobs", "/metrics")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -110,3 +112,44 @@ def setup_cors(app):
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+
+class BodyLimitMiddleware:
+    """Bound request bodies before routing, including chunked uploads."""
+    def __init__(self, app, max_bytes=3 * 1024 * 1024):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return await self.app(scope, receive, send)
+        chunks = bytearray()
+        headers = dict(scope.get("headers", []))
+        raw_length = headers.get(b"content-length")
+        if raw_length is not None:
+            try:
+                if int(raw_length) < 0:
+                    raise ValueError()
+                if int(raw_length) > self.max_bytes:
+                    return await JSONResponse({"detail": "Request body too large"}, status_code=413)(scope, receive, send)
+            except ValueError:
+                return await JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)(scope, receive, send)
+        while True:
+            event = await receive()
+            if event["type"] == "http.disconnect":
+                return
+            data = event.get("body", b"")
+            if len(chunks) + len(data) > self.max_bytes:
+                return await JSONResponse({"detail": "Request body too large"}, status_code=413)(scope, receive, send)
+            chunks.extend(data)
+            if not event.get("more_body", False):
+                break
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": bytes(chunks), "more_body": False}
+            return await receive()
+        await self.app(scope, replay, send)

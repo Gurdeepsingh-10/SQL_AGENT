@@ -133,6 +133,9 @@ class Settings(BaseSettings):
         if url.get_backend_name() == "sqlite":
             return v
         if url.get_backend_name() == "postgresql":
+            if url.drivername not in {"postgresql", "postgresql+psycopg2"}:
+                raise ValueError("Use the supported psycopg2 PostgreSQL driver")
+            url = url.set(drivername="postgresql+psycopg2")
             if url.host not in ("localhost", "127.0.0.1", "::1"):
                 sslmode = url.query.get("sslmode")
                 if sslmode is None:

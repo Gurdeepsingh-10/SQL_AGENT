@@ -14,3 +14,7 @@ app/static/workspace
 local-data/
 
 deploy/metrics.token
+
+deploy/ci-data/
+frontend/test-results/
+frontend/playwright-report/

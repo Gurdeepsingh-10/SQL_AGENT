@@ -241,3 +241,44 @@ def migration_draft(connection_id: int, request: MigrationRequest, user: User = 
     if not set(request.tables).issubset(catalog):
         raise HTTPException(404, "Requested table is not in the current catalog")
     return draft_schema([catalog[name] for name in dict.fromkeys(request.tables)], source["dialect"], request.target)
+
+
+class ImportDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    table: str = Field(min_length=1, max_length=128)
+    columns: list[str] = Field(min_length=1, max_length=100)
+    rows: list[list[str | int | float | bool | None]] = Field(min_length=1, max_length=500)
+
+
+@router.post("/{connection_id}/import-draft")
+def import_draft(connection_id: int, request: ImportDraftRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from sqlglot import exp
+    import math
+    from app.api.routes.workspace import schema
+    from app.core.mutations import validate_mutation
+    source = schema(connection_id, user, db)
+    if source["dialect"] not in {"sqlite", "postgresql"}:
+        raise HTTPException(422, "Import drafts currently require a supported writable SQLite/PostgreSQL target")
+    catalog = {table["name"]: table for table in source["tables"]}
+    if request.table not in catalog:
+        raise HTTPException(404, "Target table not found in catalog")
+    known = {c["name"] for c in catalog[request.table]["columns"]}
+    if len(set(request.columns)) != len(request.columns) or not set(request.columns).issubset(known):
+        raise HTTPException(422, "Import columns must match unique target table columns")
+    values = []
+    for row in request.rows:
+        if len(row) != len(request.columns) or any(isinstance(v, float) and not math.isfinite(v) for v in row):
+            raise HTTPException(422, "Rows must match the column list and contain finite values")
+        values.append(exp.Tuple(expressions=[exp.convert(v) for v in row]))
+    statement = exp.Insert(this=exp.Schema(this=exp.Table(this=exp.to_identifier(request.table, quoted=True)),
+                                           expressions=[exp.to_identifier(c, quoted=True) for c in request.columns]),
+                           expression=exp.Values(expressions=values))
+    try:
+        sql = statement.sql(dialect=_DIALECTS[source["dialect"]], unsupported_level=ErrorLevel.RAISE, comments=False)
+        # Bound size, validate SQL with the same mutation policy. Execution still
+        # requires a separate server-bound write approval and credentials.
+        canonical, _, _ = validate_mutation(sql, source["dialect"], user.role == "admin")
+    except (ValueError, SqlglotError):
+        raise HTTPException(422, "Import draft exceeds the supported SQL size or policy") from None
+    return {"sql": canonical, "rows": len(request.rows),
+            "warning": "Review data types and values, then open the approved-write workflow. Nothing has been imported yet."}

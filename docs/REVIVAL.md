@@ -3,7 +3,7 @@
 - Original remote master: 9164d91a5e40e0adf75914cd40fcadf2718ac810.
 - Working branch: revival/production-v2. Do not merge, deploy or modify the live database without review.
 - GitHub write access restored. The branch is synced by verified GitHub tree/commit operations; draft PR #4 is open.
-- Initial offline baseline: 71 passed, 3 failed, 2 strict xfailed. Final offline suite: 151 passing tests. React production build: passed; npm audit reported zero known vulnerabilities. The first Python dependency audit found issues in python-jose and ecdsa; replacing them with PyJWT and removing the unused vulnerable dependencies produced a clean second pip-audit scan. These scans are not a complete security assessment.
+- Initial offline baseline: 71 passed, 3 failed, 2 strict xfailed. Final offline suite: 153 passing tests. React production build: passed; npm audit reported zero known vulnerabilities. The first Python dependency audit found issues in python-jose and ecdsa; replacing them with PyJWT and removing the unused vulnerable dependencies produced a clean second pip-audit scan. These scans are not a complete security assessment.
 - No live production credentials, external LLM requests, OAuth sessions or user databases were used.
 
 ## Completed or partially delivered
@@ -26,10 +26,10 @@
 | Database health analysis | Read-only connectivity latency probe, readiness and telemetry; capacity analysis pending. |
 | Data quality analysis | Sample-bounded null, distinct, duplicate, empty and numeric statistics. Full-table profiling pending. |
 | Natural language business analytics | Natural-language query execution and saved metric definitions; owner-scoped metric definitions included in explicitly consented Copilot context. |
-| Automatic visualizations | Automatic bar/scatter suggestions for suitable result sets; rendered in React analytics. |
+| Automatic visualizations | Automatic bar/scatter suggestions for suitable result sets; rendered in React editor Chart tab and analytics. |
 | Saved dashboards | Connection-owned query tiles (up to four via API), saved and rerunnable; React single-tile creation. |
 | CSV and Excel analysis | In-memory, size-bounded CSV and first-sheet XLSX profiling; formula values are not evaluated. |
-| Import and export | CSV export with spreadsheet formula escaping; XLSX export and file analysis import. Writing uploaded files into a target remains disabled. |
+| Import and export | CSV export with spreadsheet formula escaping; XLSX export and file analysis import. Matching-column file import drafts can flow through approved writes; no automatic import. |
 | Semantic business layer | Named read-only metric definitions and execution; owner-scoped metric definitions included in explicitly consented Copilot context. |
 | AI-generated reports | Explicitly consented aggregate-statistics reporting, no raw rows sent. External provider test pending. |
 | Progressive Web App | Manifest, installation icons, safe offline fallback. Installation/browser testing pending. |
@@ -43,13 +43,13 @@
 | Cross-database SQL conversion | Strict single-statement SQLGlot translation among PostgreSQL, SQLite, MySQL and DuckDB. Review semantics before execution. |
 | Version-controlled SQL queries | Saved query versions and conflict checks implemented. Git integration pending. |
 | Docker | Multi-stage non-root Dockerfile, readiness healthcheck, Compose staging topology, automated disposable smoke job. Docker runtime unavailable locally. |
-| CI/CD | Windows/Linux test and frontend build workflow. Prior GitHub CI run #6: Linux, frontend and security passed; Windows failed because the network test guard blocked asyncio socketpair. Guard corrected with a regression test; GitHub runs #8 and #10 passed all four jobs (Windows, Linux, frontend and security). Compose smoke job added; no deployment configured. |
+| CI/CD | Windows/Linux test and frontend build workflow. Prior GitHub CI run #6: Linux, frontend and security passed; Windows failed because the network test guard blocked asyncio socketpair. Guard corrected with a regression test; GitHub runs #8 and #10 passed all four jobs (Windows, Linux, frontend and security). Compose smoke initially exposed a missing PostgreSQL driver; normalized explicit psycopg2 driver and added staging-only metadata TLS. Enhanced CI captures container logs and browser smoke, verification pending. No deployment configured. |
 | Prometheus monitoring | Protected admin/dedicated-token scrape endpoint, bounded labels and HTTP/SQL/provider metrics; Compose Prometheus scrapes both APIs. Runtime smoke pending. |
 | Distributed caching | Optional Redis TTL schema metadata, ownership/credential-fingerprint scope, invalidation, shared auth rate limits. No result cache; mock tested. |
 | Background task queues | Persistent metadata DB queue with atomic claims, row/time bounds, cancellation, stale-running lease policy and separate worker. SQLite worker tested. |
 | Horizontal load balancing | Compose defines two APIs, shared Postgres metadata, Redis coordination, nginx least-connections proxy and worker. YAML validated; Docker smoke CI added, runtime verification pending. |
-| Automated security scanning | pip-audit and npm audit CI job configured; both run locally with zero known findings after the JWT dependency replacement. Independent SAST and penetration testing pending. |
-| Comprehensive test suite | 151 tests passed offline; real PostgreSQL, provider OAuth, frontend browser and distributed infrastructure tests remain. |
+| Automated security scanning | pip-audit and npm audit CI job configured; both run locally with zero known findings after the JWT dependency replacement. Bandit high-severity/high-confidence gate added: three non-security MD5 fingerprints replaced with SHA-256; no remaining high-severity findings in local scan. Medium/low findings and independent assessment remain. |
+| Comprehensive test suite | 153 tests passed offline; real PostgreSQL, provider OAuth, frontend browser and distributed infrastructure tests remain. |
 
 ## Release gates and next implementation order
 

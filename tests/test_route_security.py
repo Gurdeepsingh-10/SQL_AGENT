@@ -83,3 +83,9 @@ def test_removed_routes_return_404():
             f"Expected 404 for removed route {method} {path}, got {response.status_code}"
         )
 
+
+
+def test_request_body_budget(client):
+    response = client.post("/auth/register", content=b"a" * (3 * 1024 * 1024 + 1),
+                           headers={"Content-Type": "application/json"})
+    assert response.status_code == 413

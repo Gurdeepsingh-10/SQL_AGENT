@@ -100,7 +100,8 @@ async def get_db_telemetry(
         total_tables = full_schema.get("total_tables", 0)
         tables_dict = full_schema.get("tables", {})
 
-        total_rows = sum(t.get("row_count", 0) for t in tables_dict.values())
+        counts = [t.get("row_count") for t in tables_dict.values()]
+        total_rows = sum(counts) if all(isinstance(c, int) for c in counts) else None
         total_columns = sum(len(t.get("columns", [])) for t in tables_dict.values())
 
         # DB Size (PostgreSQL)
@@ -113,7 +114,7 @@ async def get_db_telemetry(
                     )
                     db_size_str = result.scalar()
             except Exception as e:
-                logger.warning(f"Could not fetch DB size: {e}")
+                logger.warning("Could not fetch DB size (%s)", type(e).__name__)
 
         # Per-table schema details (row count + column count + pk info)
         schema_details = {}

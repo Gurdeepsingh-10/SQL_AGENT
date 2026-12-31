@@ -13,7 +13,7 @@ from app.config import settings
 from app.database import init_db
 from app.api.deps import require_metrics_access
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
-from app.core.middleware import log_requests_middleware, error_handler_middleware, setup_cors
+from app.core.middleware import log_requests_middleware, error_handler_middleware, setup_cors, BodyLimitMiddleware
 from app.api.routes import auth, agent, connections, dashboard, workspace, analytics, files, mutations, providers, api_keys, teams, jobs
 from app.utils.logger import get_logger
 from app.utils.redact import redact_database_url
@@ -52,6 +52,7 @@ setup_cors(app)
 app.middleware("http")(log_requests_middleware)
 app.middleware("http")(error_handler_middleware)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(BodyLimitMiddleware)
 
 # Include routers
 app.include_router(auth.router)
@@ -79,7 +80,12 @@ if WORKSPACE_DIST.is_dir():
 @app.get("/")
 async def read_index():
     index = WORKSPACE_DIST / "index.html"
-    return FileResponse(index if index.is_file() else STATIC_DIR / "index.html")
+    if index.is_file():
+        return FileResponse(index, headers={
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; worker-src 'self'",
+            "Cache-Control": "no-store",
+        })
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/legacy", include_in_schema=False)

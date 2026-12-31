@@ -73,6 +73,9 @@ def run_query(connection_id: int, request: SQLRequest,
                             success=result["success"], row_count=result["row_count"],
                             elapsed=result["execution_time"]))
     db.commit()
+    if result["success"]:
+        from app.core.analytics import suggest_chart
+        result["chart"] = suggest_chart(result)
     return result
 
 

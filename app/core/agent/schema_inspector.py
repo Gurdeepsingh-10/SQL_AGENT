@@ -369,7 +369,7 @@ class SchemaInspector:
             tinfo = schema["tables"].get(table_name)
             if not tinfo: continue
             
-            lines.append(f"TABLE: {table_name}  ({tinfo['row_count']} rows)")
+            lines.append(f"TABLE: {table_name}  ({tinfo['row_count'] if tinfo['row_count'] is not None else 'unknown'} rows)")
             lines.append("  Columns:")
             for col in tinfo["columns"]:
                 parts = [f"    {col['name']} {col['type']}"]
@@ -587,7 +587,7 @@ class SchemaInspector:
     def _compute_fingerprint(tables: List[str]) -> str:
         """Stable fingerprint of the table list for cache invalidation."""
         key = json.dumps(sorted(tables))
-        return hashlib.md5(key.encode()).hexdigest()
+        return hashlib.sha256(key.encode()).hexdigest()
 
     @staticmethod
     def _fuzzy_match(name: str, candidates: List[str], top_n: int = 3) -> List[str]:

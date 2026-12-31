@@ -68,7 +68,7 @@ def target_options(connection_url: str):
         if port not in allowed_ports:
             raise TargetPolicyError("This PostgreSQL port is not permitted.")
         address = resolve_target(url.host, port)
-        url = url.set(port=port, query={"sslmode": "verify-full"})
+        url = url.set(drivername="postgresql+psycopg2", port=port, query={"sslmode": "verify-full"})
         return url, {
             "hostaddr": address, "sslrootcert": certifi.where(),
             "connect_timeout": 10,

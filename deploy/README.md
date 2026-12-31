@@ -1,6 +1,6 @@
 # Local multi-replica staging
 
-This compose file creates a disposable PostgreSQL metadata database, Redis coordination, two API replicas, an nginx local gateway, a durable read-only query worker and Prometheus. No external database credentials are needed for the infrastructure itself. The stack is not a public production deployment; both exposed ports bind to loopback. Docker runtime has not yet been verified in this repository's execution environment.
+This compose file creates a disposable PostgreSQL metadata database (TLS with an ephemeral self-signed staging certificate; public deployments require a trusted CA), Redis coordination, two API replicas, an nginx local gateway, a durable read-only query worker and Prometheus. No external database credentials are needed for the infrastructure itself. The stack is not a public production deployment; both exposed ports bind to loopback. Docker runtime is unavailable in the local execution environment; the GitHub CI smoke validates the disposable Compose stack and browser flow.
 
 1. Create a private root `.env` from `.env.example`. Generate distinct random URL-safe hex values (32 bytes each) for SECRET_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD and METRICS_SCRAPE_TOKEN. Generate a Fernet encryption key for CONNECTION_ENCRYPTION_KEY. Never commit these.
 2. Write the exact METRICS_SCRAPE_TOKEN to `deploy/metrics.token` (no extra content). Set file permissions allowing the Prometheus container to read it while restricting unrelated users.

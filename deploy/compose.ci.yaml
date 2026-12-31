@@ -1,0 +1,13 @@
+# Disposable test-only read-only file shared by both API replicas and worker.
+x-fixture: &fixture
+  environment:
+    LOCAL_SQLITE_DIRECTORY: /ci-data
+  volumes:
+    - ./deploy/ci-data:/ci-data:ro
+services:
+  api1:
+    <<: *fixture
+  api2:
+    <<: *fixture
+  worker:
+    <<: *fixture

@@ -27,6 +27,7 @@ def test_tls_and_ssrf_pin(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kw: [(0, 0, 0, "", ("8.8.8.8", 5432))])
     url, args = target_options("postgresql://user:pass@db.example.com/db?sslmode=require")
     assert url.query["sslmode"] == "verify-full"
+    assert url.drivername == "postgresql+psycopg2"
     assert url.host == "db.example.com"
     assert args["hostaddr"] == "8.8.8.8"
     assert "default_transaction_read_only=on" in args["options"]

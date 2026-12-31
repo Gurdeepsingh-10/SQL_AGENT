@@ -24,6 +24,19 @@ def main():
         assert call("/auth/me", token=token)["username"] == "smoketest"
     key = call("/api-keys", {"label": "smoke", "expires_days": 1}, token=token)["token"]
     assert call("/connections/list", token=key) == []
+    connection = call("/connections/add", {"connection_name": "Disposable CI DB",
+                       "connection_url": "sqlite:////ci-data/demo.db"}, token=token)
+    cid = connection["id"]
+    result = call(f"/workspace/{cid}/query", {"sql": "SELECT * FROM items"}, token=key)
+    assert result["success"] and result["row_count"] == 2
+    job = call(f"/jobs/{cid}", {"sql": "SELECT * FROM items"}, token=token)
+    for _ in range(10):
+        jobs = call(f"/jobs/{cid}", token=token)["jobs"]
+        if any(j["id"] == job["id"] and j["status"] == "succeeded" for j in jobs):
+            break
+        time.sleep(2)
+    else:
+        raise RuntimeError("Durable worker did not finish the disposable read-only query")
     # Verify both API replicas are scraped, including the dedicated scrape token.
     for _ in range(20):
         with urlopen("http://127.0.0.1:9090/api/v1/targets", timeout=10) as response:

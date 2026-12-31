@@ -5,7 +5,7 @@ x-api: &api
   build: .
   env_file: .env
   environment: &runtime
-    DATABASE_URL: postgresql://sqlagent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@metadata:5432/sqlagent
+    DATABASE_URL: postgresql+psycopg2://sqlagent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@metadata:5432/sqlagent?sslmode=require
     REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
     REDIS_REQUIRED: "true"
     ENABLE_BACKGROUND_JOBS: "true"
@@ -27,7 +27,10 @@ x-api: &api
 
 services:
   metadata:
-    image: postgres:16-alpine
+    image: sql-agent-metadata:staging
+    build:
+      context: deploy
+      dockerfile: metadata.Dockerfile
     environment:
       POSTGRES_USER: sqlagent
       POSTGRES_DB: sqlagent

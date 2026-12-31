@@ -1,0 +1,38 @@
+import {test, expect} from '@playwright/test';
+
+test('register, connect, execute, view analytics and sign out', async ({page})=>{
+  await page.goto('/');
+  await expect(page.getByRole('heading',{name:'Welcome back'})).toBeVisible();
+  await page.getByRole('button',{name:'Create account',exact:true}).click();
+  const suffix=Date.now();
+  await page.getByLabel('Username',{exact:true}).fill('browser'+suffix);
+  await page.getByLabel('Email',{exact:true}).fill('browser'+suffix+'@example.com');
+  await page.getByLabel('Password',{exact:true}).fill('disposable-browser-password');
+  await page.getByRole('button',{name:'Create account',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'SQL editor',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Connect database',exact:true}).click();
+  await page.getByLabel('Connection name',{exact:true}).fill('CI dataset');
+  await page.getByLabel('Connection URL',{exact:true}).fill('sqlite:////ci-data/demo.db');
+  await page.getByRole('button',{name:'Save connection',exact:true}).click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await expect(page.getByRole('button',{name:/items/})).toBeVisible();
+  const editor=page.locator('.cm-content');
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('SELECT category, amount FROM items ORDER BY amount');
+  await page.getByRole('button',{name:'Run query',exact:true}).click();
+  await expect(page.locator('td').filter({hasText:'example'})).toBeVisible();
+  await page.getByRole('button',{name:'Chart',exact:true}).click();
+  await expect(page.getByText('amount by category',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Analytics',exact:true}).click();
+  await page.getByRole('button',{name:'Profile & visualize',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Analysis output',exact:true})).toBeVisible();
+  await page.getByLabel('Name',{exact:true}).fill('Browser dashboard');
+  await page.getByRole('button',{name:'Save dashboard',exact:true}).click();
+  await expect(page.getByText('Browser dashboard',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Run dashboard',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Browser dashboard',exact:true})).toBeVisible();
+  await page.screenshot({path:'test-results/workspace.png',fullPage:true});
+  await page.getByRole('button',{name:'Sign out',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Welcome back'})).toBeVisible();
+});

@@ -144,3 +144,11 @@ def test_conftest_sets_every_settings_field():
     from app.config import Settings
     missing = [name for name in Settings.model_fields if name not in os.environ]
     assert not missing, f"conftest.py did not set these Settings fields in os.environ: {missing}"
+
+
+def test_postgres_defaults_to_installed_driver():
+    from sqlalchemy import create_engine
+    settings = make_settings(DATABASE_URL="postgresql://u:p@db.example.com/d")
+    engine = create_engine(settings.DATABASE_URL)
+    assert engine.dialect.driver == "psycopg2"
+    engine.dispose()
