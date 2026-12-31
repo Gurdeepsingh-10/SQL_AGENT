@@ -55,4 +55,10 @@ def init_db():
     Initialize database by creating all tables.
     Should be called on application startup.
     """
-    Base.metadata.create_all(bind=engine)
+    if engine.dialect.name == "postgresql":
+        # Serialize additive metadata startup migrations across API replicas.
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SELECT pg_advisory_xact_lock(273816204)")
+            Base.metadata.create_all(bind=connection)
+    else:
+        Base.metadata.create_all(bind=engine)

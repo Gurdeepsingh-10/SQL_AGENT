@@ -1,7 +1,7 @@
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from app.main import app
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_metrics_access
 
 client = TestClient(app)
 
@@ -51,7 +51,8 @@ def test_every_api_route_requires_auth_or_is_allowlisted():
                 if (method, route.path) in PUBLIC:
                     continue
                 non_public_count += 1
-                assert _depends_on(route.dependant, get_current_user), (
+                assert (_depends_on(route.dependant, get_current_user)
+                        or (route.path == "/metrics" and _depends_on(route.dependant, require_metrics_access))), (
                     f"unauthenticated route: {method} {route.path}"
                 )
     assert non_public_count >= 10, f"Expected at least 10 non-public routes, but only checked {non_public_count}"

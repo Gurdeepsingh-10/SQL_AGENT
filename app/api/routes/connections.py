@@ -226,7 +226,9 @@ async def delete_connection(
             detail="Connection not found"
         )
     
-    # Close cached engine
+    # Close cached engine and invalidate distributed metadata.
+    from app.core.distributed import invalidate_schema
+    invalidate_schema(current_user.id, connection_id, connection.connection_url)
     connection_manager.close_connection(connection_id)
     
     from app.models.workspace import WorkspaceHistory, SavedQuery, SavedQueryVersion, WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential
@@ -236,6 +238,9 @@ async def delete_connection(
     db.query(WorkspaceHistory).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
     for model in (WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential):
         db.query(model).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
+    from app.models.jobs import QueryJob, ScheduledQuery
+    for model in (QueryJob, ScheduledQuery):
+        db.query(model).filter_by(user_id=current_user.id, connection_id=connection.id).delete()
     db.delete(connection)
     db.commit()
     

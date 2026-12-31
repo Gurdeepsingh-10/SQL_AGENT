@@ -42,3 +42,13 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
     if current_user.role != "admin":
         raise HTTPException(403, "Administrator access required")
     return current_user
+
+
+def require_metrics_access(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(security),
+                           db: Session = Depends(get_db)):
+    import secrets
+    from app.config import settings
+    if (settings.METRICS_SCRAPE_TOKEN and credentials and len(credentials.credentials) <= 256
+            and secrets.compare_digest(credentials.credentials, settings.METRICS_SCRAPE_TOKEN)):
+        return
+    require_admin(get_current_user(request, credentials, db))

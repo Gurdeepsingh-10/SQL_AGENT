@@ -86,3 +86,14 @@ def test_conversion_file_upload(client):
     assert response.json()["result"]["data"] == [{"a": 1, "b": 2}]
     assert client.post("/files/analyze/csv", headers=owner, content=b"a" * (2097152 + 1)).status_code == 413
     assert client.post("/files/analyze/xlsx", headers=owner, content=b"not a workbook").status_code == 422
+
+
+def test_migration_draft_only():
+    from app.core.migration import draft_schema
+    tables = [{"name": 'order', "columns": [{"name": "id", "type": "INTEGER", "nullable": False, "primary_key": True},
+                                          {"name": "label", "type": "VARCHAR(20)", "nullable": True, "primary_key": False}],
+               "foreign_keys": []}]
+    result = draft_schema(tables, "sqlite", "postgresql")
+    assert 'CREATE TABLE "order"' in result["tables"][0]["sql"]
+    assert 'PRIMARY KEY ("id")' in result["tables"][0]["sql"]
+    assert "no target database" in result["review"][0].lower()

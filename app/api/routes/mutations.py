@@ -128,6 +128,8 @@ def confirm(connection_id: int, request: Confirmation, user: User = Depends(get_
         db.query(MutationApproval).filter_by(id=approval_id).update({"status": "failed_or_unknown"})
         db.commit()
         raise HTTPException(422, "Mutation failed or commit outcome is uncertain. Inspect the target before retrying.") from None
+    from app.core.distributed import invalidate_schema
+    invalidate_schema(user.id, connection_id, connection.connection_url)
     db.query(MutationApproval).filter_by(id=approval_id).update({"status": "committed", "affected_rows": result["affected_rows"]})
     db.commit()
     return result

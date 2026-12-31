@@ -20,7 +20,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ```
 
 Set those outputs as `SECRET_KEY` and `CONNECTION_ENCRYPTION_KEY` in the private .env file.
-For local HTTP testing set `DATABASE_URL=sqlite:///./sql_agent.db` and `AUTH_COOKIE_SECURE=false`. **Keep AUTH_COOKIE_SECURE=true for HTTPS production.** Set your Groq or Gemini credentials and exact model IDs if you want the AI Copilot. Do not commit .env. Manual SQL does not require an LLM.
+For local HTTP testing set `DATABASE_URL=sqlite:///./sql_agent.db` and `AUTH_COOKIE_SECURE=false`. **Keep AUTH_COOKIE_SECURE=true for HTTPS production.** Set your Groq or Gemini credentials and exact model IDs if you want the AI Copilot. Personal encrypted keys and an operator-configured local OpenAI-compatible endpoint are supported. Do not commit .env. Manual SQL does not require an LLM.
 
 ```sh
 cd frontend
@@ -39,7 +39,8 @@ For a quick disposable local database instead of manually creating one, run `pyt
 - Use a dedicated **read-only** database account. PostgreSQL must support certificate verification with a trusted public certificate. Only port 5432 is permitted by default; configure TARGET_POSTGRES_PORTS for other trusted TCP ports.
 - Public-host-only network policy is the default. Private networks are opt-in for trusted self-hosting. Do not enable private targets for a public deployment.
 - For a local SQLite target, create a separate directory containing only authorized read-only database files and set LOCAL_SQLITE_DIRECTORY to its absolute path. The application's own metadata database is refused.
-- SQL writes, batch execution, administrative SQL, unknown functions and unknown dialects are intentionally disabled until transaction-bound authorization and a secure confirmation workflow exist.
+- The normal editor and Copilot are read-only. Separate SQL mutation credentials and a two-minute single-use approval workflow are available only if ENABLE_SQL_MUTATIONS=true. Regular users can insert and perform filtered updates; admin roles are required for supported destructive and DDL statements. Database-side least privilege is essential. Unsupported/batch/admin SQL remains blocked.
+- MySQL/MariaDB is opt-in via ENABLE_MYSQL_TARGETS and TLS-verified pinned sockets. DuckDB requires LOCAL_DUCKDB_DIRECTORY and uses a read-only connection with external access disabled.
 - Schema browsing is currently limited to the first 100 tables of the default schema. Query results are capped at 500 rows.
 
 ## Tests
@@ -83,12 +84,11 @@ python -m app.cli explain 1 --file query.sql
 
 The CLI prompts for credentials without storing them. For automation, use a short-lived bearer
 token in SQL_AGENT_API_TOKEN. /metrics is available to an administrator with a bearer token
-or an authenticated browser session. This is single-process instrumentation;
-distributed metrics/session scale-out needs further testing.
+or an authenticated browser session. An operator-provisioned METRICS_SCRAPE_TOKEN authorizes only the metrics endpoint. The staging Compose stack scrapes each API replica separately.
 
 The built workspace includes a PWA manifest and an offline fallback page. It does not cache
 database data or query responses.
 
 ## Deployment
 
-Dockerfile builds and serves the React assets on the API origin. Configure the required secrets and persistent application database before starting a container. Do not merge or deploy without staging and live PostgreSQL validation. Remaining blockers and verified status are tracked in docs/REVIVAL.md. Use HTTPS, a trusted reverse proxy and network-level egress policy for public deployments; do not enable private targets. OAuth provider callbacks and the live PostgreSQL integration still require staging tests.
+Dockerfile builds and serves the React assets on the API origin. See [deploy/README.md](deploy/README.md) for the local multi-replica Compose stack, Redis, worker and Prometheus. Configure the required secrets and persistent application database before starting a container. Do not merge or deploy without staging and live PostgreSQL validation. Remaining blockers and verified status are tracked in docs/REVIVAL.md. Use HTTPS, a trusted reverse proxy and network-level egress policy for public deployments; do not enable private targets. OAuth provider callbacks and the live PostgreSQL integration still require staging tests.

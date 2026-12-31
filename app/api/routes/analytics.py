@@ -224,3 +224,20 @@ def export_xlsx(connection_id: int, request: SQLRequest, user: User = Depends(ge
     return Response(xlsx_export(result), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="sql-agent-results.xlsx"',
                              "X-Result-Truncated": str(result["truncated"]).lower()})
+
+
+class MigrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: Literal["postgresql", "sqlite", "mysql", "duckdb"]
+    tables: list[str] = Field(min_length=1, max_length=20)
+
+
+@router.post("/{connection_id}/migration-draft")
+def migration_draft(connection_id: int, request: MigrationRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.api.routes.workspace import schema
+    from app.core.migration import draft_schema
+    source = schema(connection_id, user, db)
+    catalog = {table["name"]: table for table in source["tables"]}
+    if not set(request.tables).issubset(catalog):
+        raise HTTPException(404, "Requested table is not in the current catalog")
+    return draft_schema([catalog[name] for name in dict.fromkeys(request.tables)], source["dialect"], request.target)

@@ -12,3 +12,5 @@ frontend/node_modules
 app/static/workspace
 
 local-data/
+
+deploy/metrics.token

@@ -32,14 +32,25 @@ async def log_requests_middleware(request: Request, call_next):
     if ((request.method == "POST" and request.url.path in {"/auth/login", "/auth/session/login", "/auth/register"})
             or (request.method == "GET" and request.url.path in {"/auth/google/login", "/auth/github/login"})):
         key = request.client.host if request.client else "unknown"
-        with _rate_lock:
-            count, reset = _auth_attempts.get(key, (0, time.monotonic() + 60))
-            if reset <= time.monotonic():
-                count, reset = 0, time.monotonic() + 60
-            if count >= _AUTH_LIMIT:
-                return JSONResponse(status_code=429, content={"detail": "Too many authentication attempts"},
-                                    headers={"Retry-After": str(max(1, int(reset - time.monotonic()))), "Cache-Control": "no-store"})
-            _auth_attempts[key] = (count + 1, reset)
+        from starlette.concurrency import run_in_threadpool
+        from app.core.distributed import rate_limit
+        try:
+            distributed = await run_in_threadpool(rate_limit, key, _AUTH_LIMIT, 60)
+        except Exception:
+            return JSONResponse(status_code=503, content={"detail": "Authentication service temporarily unavailable"},
+                                headers={"Cache-Control": "no-store"})
+        if distributed is False:
+            return JSONResponse(status_code=429, content={"detail": "Too many authentication attempts"},
+                                headers={"Retry-After": "60", "Cache-Control": "no-store"})
+        if distributed is None:
+            with _rate_lock:
+                count, reset = _auth_attempts.get(key, (0, time.monotonic() + 60))
+                if reset <= time.monotonic():
+                    count, reset = 0, time.monotonic() + 60
+                if count >= _AUTH_LIMIT:
+                    return JSONResponse(status_code=429, content={"detail": "Too many authentication attempts"},
+                                        headers={"Retry-After": str(max(1, int(reset - time.monotonic()))), "Cache-Control": "no-store"})
+                _auth_attempts[key] = (count + 1, reset)
 
     # Process request
     response = await call_next(request)
@@ -61,7 +72,7 @@ async def log_requests_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    if request.url.path.startswith(("/auth", "/agent", "/connections", "/dashboard", "/workspace", "/analytics", "/files", "/mutations", "/providers", "/api-keys", "/teams")):
+    if request.url.path.startswith(("/auth", "/agent", "/connections", "/dashboard", "/workspace", "/analytics", "/files", "/mutations", "/providers", "/api-keys", "/teams", "/jobs")):
         response.headers["Cache-Control"] = "no-store"
     return response
 

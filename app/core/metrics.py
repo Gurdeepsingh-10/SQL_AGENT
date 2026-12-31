@@ -9,4 +9,4 @@ AI_PROVIDER_REQUESTS = Counter("sql_agent_llm_provider_requests_total", "Provide
 
 def request_area(path):
     area = path.strip("/").split("/", 1)[0]
-    return area if area in {"auth", "agent", "connections", "workspace", "analytics", "files", "mutations", "providers", "api-keys", "teams", "dashboard", "health", "metrics", "static", "workspace-assets"} else "other"
+    return area if area in {"auth", "agent", "connections", "workspace", "analytics", "files", "mutations", "providers", "api-keys", "teams", "jobs", "dashboard", "health", "metrics", "static", "workspace-assets"} else "other"

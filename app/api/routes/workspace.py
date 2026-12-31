@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from app.core.introspection import inspect_target
+from app.core.distributed import cached_schema, save_schema
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -84,7 +85,11 @@ def explain_query(connection_id: int, request: SQLRequest,
 @router.get("/{connection_id}/schema")
 def schema(connection_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """List table and relationship metadata without selecting table data."""
-    engine = _engine(_owned_connection(db, user, connection_id))
+    owned = _owned_connection(db, user, connection_id)
+    existing = cached_schema(user.id, connection_id, owned.connection_url)
+    if existing is not None:
+        return existing
+    engine = _engine(owned)
     try:
         with engine.connect() as connection:
             inspector = inspect_target(connection)
@@ -104,8 +109,10 @@ def schema(connection_id: int, user: User = Depends(get_current_user), db: Sessi
                                       "referred_table": fk["referred_table"],
                                       "referred_columns": fk["referred_columns"]} for fk in fks],
                 })
-            return {"dialect": engine.dialect.name, "tables": tables,
-                    "total_tables": len(names), "truncated": len(names) > 100}
+            payload = {"dialect": engine.dialect.name, "tables": tables,
+                       "total_tables": len(names), "truncated": len(names) > 100}
+            save_schema(user.id, connection_id, owned.connection_url, payload)
+            return payload
     except Exception:
         raise HTTPException(503, "Database schema is unavailable") from None
 

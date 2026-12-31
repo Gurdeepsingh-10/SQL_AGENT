@@ -1,0 +1,101 @@
+# Local/staging multi-replica topology; see deploy/README.md before use.
+name: sql-agent
+x-api: &api
+  image: sql-agent:revival
+  build: .
+  env_file: .env
+  environment: &runtime
+    DATABASE_URL: postgresql://sqlagent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@metadata:5432/sqlagent
+    REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
+    REDIS_REQUIRED: "true"
+    ENABLE_BACKGROUND_JOBS: "true"
+    ENABLE_SQL_MUTATIONS: "false"
+    AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-true}"
+    SECRET_KEY: "${SECRET_KEY:?set SECRET_KEY}"
+    CONNECTION_ENCRYPTION_KEY: "${CONNECTION_ENCRYPTION_KEY:?set CONNECTION_ENCRYPTION_KEY}"
+    METRICS_SCRAPE_TOKEN: "${METRICS_SCRAPE_TOKEN:?set METRICS_SCRAPE_TOKEN}"
+    ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost:8080}"
+    PORT: "8000"
+  depends_on:
+    metadata:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  networks: [backend]
+  command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--proxy-headers", "--forwarded-allow-ips=172.30.94.10"]
+
+services:
+  metadata:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sqlagent
+      POSTGRES_DB: sqlagent
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}"
+    volumes: ["metadata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sqlagent -d sqlagent"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped
+    networks: [backend]
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?set REDIS_PASSWORD}"
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --maxmemory 128mb --maxmemory-policy noeviction"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped
+    networks: [backend]
+  api1:
+    <<: *api
+  api2:
+    <<: *api
+  worker:
+    <<: *api
+    command: ["python", "-m", "app.worker"]
+    healthcheck:
+      disable: true
+  gateway:
+    image: nginx:1.28-alpine
+    ports: ["127.0.0.1:8080:80"]
+    volumes: ["./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on:
+      api1:
+        condition: service_healthy
+      api2:
+        condition: service_healthy
+    networks:
+      backend:
+        ipv4_address: 172.30.94.10
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - "./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - prometheus:/prometheus
+    secrets: [metrics_token]
+    networks: [backend]
+    depends_on:
+      api1:
+        condition: service_healthy
+      api2:
+        condition: service_healthy
+    restart: unless-stopped
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.30.94.0/24
+volumes:
+  metadata:
+  prometheus:
+secrets:
+  metrics_token:
+    file: ./deploy/metrics.token

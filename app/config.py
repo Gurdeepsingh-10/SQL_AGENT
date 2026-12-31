@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     LOCAL_LLM_MODEL: str = ""
     LOCAL_LLM_API_KEY: str = ""
 
+    @field_validator("METRICS_SCRAPE_TOKEN")
+    @classmethod
+    def validate_metrics_token(cls, value):
+        if value and len(value) < 32:
+            raise ValueError("Metrics scrape token must be at least 32 characters")
+        return value
+
     @field_validator("LOCAL_LLM_URL")
     @classmethod
     def validate_local_llm_url(cls, value):
@@ -143,6 +150,10 @@ class Settings(BaseSettings):
     ALLOW_PRIVATE_TARGET_DATABASES: bool = False
     LOCAL_SQLITE_DIRECTORY: str = ""
     ENABLE_SQL_MUTATIONS: bool = False
+    ENABLE_BACKGROUND_JOBS: bool = False
+    REDIS_URL: str = ""
+    REDIS_REQUIRED: bool = False
+    METRICS_SCRAPE_TOKEN: str = ""
     WRITE_SQLITE_DIRECTORY: str = ""
     TARGET_POSTGRES_PORTS: str = "5432"
     ENABLE_MYSQL_TARGETS: bool = False

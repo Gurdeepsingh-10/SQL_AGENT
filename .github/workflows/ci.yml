@@ -48,3 +48,33 @@ jobs:
           node-version: '22'
       - run: npm audit --audit-level=high
         working-directory: frontend
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate disposable staging configuration
+        run: |
+          python - <<'PY'
+          import base64, os, secrets
+          from pathlib import Path
+          token = secrets.token_hex(32)
+          config = {
+              "SECRET_KEY": secrets.token_hex(32),
+              "CONNECTION_ENCRYPTION_KEY": base64.urlsafe_b64encode(os.urandom(32)).decode(),
+              "POSTGRES_PASSWORD": secrets.token_hex(32),
+              "REDIS_PASSWORD": secrets.token_hex(32),
+              "METRICS_SCRAPE_TOKEN": token,
+              "AUTH_COOKIE_SECURE": "false",
+              "DEBUG": "false",
+          }
+          Path(".env").write_text("\n".join(f"{key}={value}" for key, value in config.items()))
+          Path("deploy/metrics.token").write_text(token)
+          PY
+      - run: docker compose config --quiet
+      - run: docker compose up --build -d --wait --wait-timeout 180
+      - run: python deploy/ci_smoke.py
+      - if: failure()
+        run: docker compose ps
+      - if: always()
+        run: docker compose down -v
