@@ -1,3 +1,5 @@
+> Historical planning document; the implemented v2 scope and safety boundaries are described in [docs/RELEASE.md](../docs/RELEASE.md).
+
 # Product Requirements Document (PRD)
 ## AI SQL Agent — Backend Platform
 

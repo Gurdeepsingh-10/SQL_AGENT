@@ -54,6 +54,11 @@ def target_options(connection_url: str):
     except Exception:
         raise TargetPolicyError("Invalid database connection URL.") from None
     if url.drivername in {"postgresql", "postgresql+psycopg2"}:
+        internal = make_url(settings.DATABASE_URL)
+        if (internal.get_backend_name() == "postgresql" and url.database == internal.database
+            and (url.host or "").rstrip(".").lower() == (internal.host or "").rstrip(".").lower()
+            and (url.port or 5432) == (internal.port or 5432)):
+            raise TargetPolicyError("The application metadata database is not an allowed target.")
         if not url.host or not url.username or not url.database:
             raise TargetPolicyError("A PostgreSQL hostname, user and database are required.")
         # Reject query-string overrides of host, port, socket, service, options,
@@ -70,7 +75,7 @@ def target_options(connection_url: str):
         address = resolve_target(url.host, port)
         url = url.set(drivername="postgresql+psycopg2", port=port, query={"sslmode": "verify-full"})
         return url, {
-            "hostaddr": address, "sslrootcert": certifi.where(),
+            "hostaddr": address, "sslrootcert": settings.TARGET_DATABASE_CA_FILE or certifi.where(),
             "connect_timeout": 10,
             "options": f"-c statement_timeout={settings.QUERY_TIMEOUT_SECONDS * 1000} -c default_transaction_read_only=on",
         }
@@ -124,7 +129,7 @@ def engine_options(url, args):
         def creator():
             connection = pymysql.Connection(
                 host=url.host, port=url.port, user=url.username, password=url.password or "",
-                database=url.database, charset="utf8mb4", ssl_ca=certifi.where(),
+                database=url.database, charset="utf8mb4", ssl_ca=settings.TARGET_DATABASE_CA_FILE or certifi.where(),
                 ssl_verify_cert=True, ssl_verify_identity=True, defer_connect=True,
                 local_infile=False, connect_timeout=10, read_timeout=15, write_timeout=10,
             )

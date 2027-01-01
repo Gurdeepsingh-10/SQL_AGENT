@@ -1,5 +1,6 @@
 """Connection-owned dashboards, metrics, profiling and SQL translation."""
 import json
+import hashlib
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -82,6 +83,10 @@ class DashboardRequest(BaseModel):
     tiles: list[Tile] = Field(min_length=1, max_length=4)
 
 
+class DashboardUpdate(DashboardRequest):
+    expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class MetricRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=120)
@@ -107,7 +112,8 @@ def _validate(sql, engine):
 
 
 def _dashboard(row):
-    return {"id": row.id, "name": row.name, "tiles": json.loads(row.definition)}
+    return {"id": row.id, "name": row.name, "tiles": json.loads(row.definition),
+            "revision": hashlib.sha256(json.dumps([row.name, row.definition]).encode()).hexdigest()}
 
 
 def _metric(row):
@@ -130,6 +136,26 @@ def save_dashboard(connection_id: int, request: DashboardRequest, user: User = D
     row = WorkspaceDashboard(user_id=user.id, connection_id=connection_id,
                              name=request.name, definition=json.dumps([tile.model_dump() for tile in request.tiles]))
     db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _dashboard(row)
+
+
+@router.put("/{connection_id}/dashboards/{dashboard_id}")
+def update_dashboard(connection_id: int, dashboard_id: int, request: DashboardUpdate,
+                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _find(db, user, connection_id, WorkspaceDashboard, dashboard_id)
+    if _dashboard(row)["revision"] != request.expected_revision:
+        raise HTTPException(409, "Dashboard changed; reload it before editing")
+    engine = _engine(_owned_connection(db, user, connection_id))
+    for tile in request.tiles:
+        _validate(tile.sql, engine)
+    changed = db.query(WorkspaceDashboard).filter_by(id=row.id, user_id=user.id,
+        connection_id=connection_id, name=row.name, definition=row.definition).update(
+            {"name":request.name,"definition":json.dumps([tile.model_dump() for tile in request.tiles])}, synchronize_session=False)
+    if changed != 1:
+        db.rollback()
+        raise HTTPException(409, "Dashboard changed; reload it before editing")
     db.commit()
     db.refresh(row)
     return _dashboard(row)
@@ -234,9 +260,9 @@ class MigrationRequest(BaseModel):
 
 @router.post("/{connection_id}/migration-draft")
 def migration_draft(connection_id: int, request: MigrationRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    from app.api.routes.workspace import schema
+    from app.api.routes.workspace import connection_schema
     from app.core.migration import draft_schema
-    source = schema(connection_id, user, db)
+    source = connection_schema(_owned_connection(db, user, connection_id), user.id, requested_names=set(request.tables))
     catalog = {table["name"]: table for table in source["tables"]}
     if not set(request.tables).issubset(catalog):
         raise HTTPException(404, "Requested table is not in the current catalog")
@@ -254,9 +280,9 @@ class ImportDraftRequest(BaseModel):
 def import_draft(connection_id: int, request: ImportDraftRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from sqlglot import exp
     import math
-    from app.api.routes.workspace import schema
+    from app.api.routes.workspace import connection_schema
     from app.core.mutations import validate_mutation
-    source = schema(connection_id, user, db)
+    source = connection_schema(_owned_connection(db, user, connection_id), user.id, requested_names={request.table})
     if source["dialect"] not in {"sqlite", "postgresql"}:
         raise HTTPException(422, "Import drafts currently require a supported writable SQLite/PostgreSQL target")
     catalog = {table["name"]: table for table in source["tables"]}

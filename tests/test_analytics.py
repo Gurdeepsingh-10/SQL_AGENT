@@ -60,6 +60,16 @@ def test_analytics_isolation_and_execution(client, tmp_path, monkeypatch):
     endpoint = prefix + f"/dashboards/{dashboard_id}"
     assert client.post(endpoint + "/run", headers=other).status_code == 404
     assert client.post(endpoint + "/run", headers=owner).json()["tiles"][0]["result"]["row_count"] == 2
+    new_dashboard={"name":"Sales and totals","tiles":[{"title":"Revenue",**query},{"title":"Total","sql":"SELECT SUM(amount) AS total FROM sales"}],"expected_revision":saved.json()["revision"]}
+    assert client.put(endpoint,headers=other,json=new_dashboard).status_code==404
+    updated=client.put(endpoint,headers=owner,json=new_dashboard)
+    assert updated.status_code==200, updated.text
+    assert len(updated.json()["tiles"])==2
+    assert client.put(endpoint,headers=owner,json=new_dashboard).status_code==409
+    invalid={**new_dashboard,"expected_revision":updated.json()["revision"],"tiles":[{"title":"unsafe","sql":"DELETE FROM sales"}]}
+    assert client.put(endpoint,headers=owner,json=invalid).status_code==422
+    assert client.post(endpoint+"/run",headers=owner).json()["tiles"][1]["result"]["data"]==[{"total":30}]
+
     assert client.post(prefix + "/dashboards", headers=owner, json={"name": "bad", "tiles": [{"title": "bad", "sql": "DROP TABLE sales"}]}).status_code == 422
     metric = {"name": "Revenue", "description": "Total sales value", "sql": "SELECT SUM(amount) AS revenue FROM sales"}
     saved = client.post(prefix + "/metrics", headers=owner, json=metric)

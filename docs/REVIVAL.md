@@ -1,4 +1,6 @@
-# SQL Agent 2.0 — checkpoint
+# SQL Agent 2.0 — historical revival checkpoint
+
+> This is a historical engineering record. For the current supported scope and operator release checks, see [RELEASE.md](RELEASE.md).
 
 - Original remote master: 9164d91a5e40e0adf75914cd40fcadf2718ac810.
 - Working branch: revival/production-v2. Do not merge, deploy or modify the live database without review.

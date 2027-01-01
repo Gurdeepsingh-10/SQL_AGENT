@@ -38,16 +38,30 @@ test('register, connect, execute, view analytics and sign out', async ({page})=>
   await page.getByRole('button',{name:'Profile & visualize',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Analysis output',exact:true})).toBeVisible();
   await page.getByLabel('Name',{exact:true}).fill('Browser dashboard');
+  await page.getByLabel('Tile title',{exact:true}).fill('Category summary');
+  await page.getByRole('button',{name:'Add current dataset',exact:true}).click();
+  await page.getByLabel('Tile title',{exact:true}).fill('Second view');
+  await page.getByRole('button',{name:'Add current dataset',exact:true}).click();
   await page.getByRole('button',{name:'Save dashboard',exact:true}).click();
   await expect(page.getByText('Browser dashboard',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Run dashboard',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'Browser dashboard',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Category summary',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Second view',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Edit dashboard',exact:true}).click();
+  await page.getByLabel('Tile 2 title',{exact:true}).fill('Updated view');
+  await page.getByRole('button',{name:'Update dashboard',exact:true}).click();
+  await page.getByRole('button',{name:'Run dashboard',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Updated view',exact:true})).toBeVisible();
+  // Automated clicks compress many ordinary human actions into a few seconds.
+  // Leave the deployed gateway's request budget in place and let it replenish.
+  await page.waitForTimeout(3500);
   await page.getByRole('button',{name:'Settings',exact:true}).click();
   await page.getByLabel('Display name',{exact:true}).fill('Browser Tester');
   await page.getByLabel('Rows per page',{exact:true}).selectOption('10');
   await page.getByRole('button',{name:'Save profile & preferences'}).click();
   await expect(page.getByText('Preferences saved.')).toBeVisible();
   await expect(page.locator('.username')).toContainText('Browser Tester');
+  await page.waitForTimeout(1500);
   await page.getByRole('button',{name:'Shared playgrounds',exact:true}).click();
   await page.getByLabel('Room name',{exact:true}).fill('Browser collaboration');
   await page.getByText('I authorize room members', {exact:false}).click();

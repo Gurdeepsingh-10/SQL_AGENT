@@ -1,6 +1,6 @@
-# SQL Agent 2.0 — revival branch
+# SQL Agent 2.0
 
-Python/FastAPI backend, React/CodeMirror workspace, natural-language SQL agent, encrypted database connections, manual SQL editor, schema explorer, query plan, history and versioned saved queries.
+An assistant-first database workspace for people who do not know SQL. Ask questions, explore and visualize your data, review proposed changes, and collaborate in shared playgrounds. Python/FastAPI backend and React workspace retain the legacy visual theme. An optional CodeMirror editor is available for advanced users.
 
 ## Run locally (Python 3.12 and Node 22+)
 
@@ -41,7 +41,7 @@ For a quick disposable local database instead of manually creating one, run `pyt
 - For a local SQLite target, create a separate directory containing only authorized read-only database files and set LOCAL_SQLITE_DIRECTORY to its absolute path. The application's own metadata database is refused.
 - The normal editor is read-only; the default AI Playground can draft data and schema changes but cannot execute them without independent approval. Separate SQL mutation credentials and a two-minute single-use approval workflow are available only if ENABLE_SQL_MUTATIONS=true. Regular users can insert and perform filtered updates; admin roles are required for supported destructive and DDL statements. Database-side least privilege is essential. Explicit short atomic data-change transactions are supported; unrestricted scripts and administrative SQL remain blocked.
 - MySQL/MariaDB is opt-in via ENABLE_MYSQL_TARGETS and TLS-verified pinned sockets. DuckDB requires LOCAL_DUCKDB_DIRECTORY and uses a read-only connection with external access disabled.
-- Schema browsing is currently limited to the first 100 tables of the default schema. Query results are capped at 500 rows.
+- The explorer pages the default schema in batches of up to 100 tables and searches table names across its full catalog. Query results are capped at 500 rows; the visualizer and AI schema context remain bounded.
 
 ## Tests
 
@@ -80,9 +80,10 @@ python -m app.cli connections
 python -m app.cli schema 1
 python -m app.cli query 1 --sql "SELECT 1"
 python -m app.cli explain 1 --file query.sql
+python -m app.cli export-saved 1 --directory ./queries
 ```
 
-The CLI prompts for credentials without storing them. For automation, use a short-lived bearer
+The CLI prompts for credentials without storing them. Exported saved-query versions can be reviewed and committed to your own Git repository; export never overwrites existing different content. Review exported SQL for sensitive values before sharing. For automation, use a short-lived bearer
 token in SQL_AGENT_API_TOKEN. /metrics is available to an administrator with a bearer token
 or an authenticated browser session. An operator-provisioned METRICS_SCRAPE_TOKEN authorizes only the metrics endpoint. The staging Compose stack scrapes each API replica separately.
 
@@ -91,4 +92,4 @@ database data or query responses.
 
 ## Deployment
 
-Dockerfile builds and serves the React assets on the API origin. See [deploy/README.md](deploy/README.md) for the local multi-replica Compose stack, Redis, worker and Prometheus. Configure the required secrets and persistent application database before starting a container. Do not merge or deploy without staging and live PostgreSQL validation. Remaining blockers and verified status are tracked in docs/REVIVAL.md. Use HTTPS, a trusted reverse proxy and network-level egress policy for public deployments; do not enable private targets. OAuth provider callbacks and the live PostgreSQL integration still require staging tests.
+Dockerfile builds and serves the React assets on the API origin. See [deploy/README.md](deploy/README.md) for the local multi-replica Compose stack, Redis, worker and Prometheus. Configure the required secrets and persistent application database before starting a container. See [the release checklist and supported capabilities](docs/RELEASE.md) before deploying publicly. Use HTTPS, a trusted reverse proxy and network-level egress policy; do not enable private targets. Real Google/GitHub OAuth, LLM providers, and your own database accounts need operator acceptance tests with credentials. The GitHub CI stack separately exercises disposable infrastructure and database fixtures.

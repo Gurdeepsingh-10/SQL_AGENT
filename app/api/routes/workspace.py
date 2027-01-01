@@ -86,16 +86,19 @@ def explain_query(connection_id: int, request: SQLRequest,
 
 
 @router.get("/{connection_id}/schema")
-def schema(connection_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def schema(connection_id: int, page: int = Query(1, ge=1, le=10000),
+           limit: int = Query(100, ge=1, le=100), q: str = Query("", max_length=120),
+           user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """List table and relationship metadata without selecting table data."""
     owned = _owned_connection(db, user, connection_id)
-    return connection_schema(owned, user.id)
+    return connection_schema(owned, user.id, page, limit, q)
 
 
-def connection_schema(owned, user_id):
+def connection_schema(owned, user_id, page=1, limit=100, q="", requested_names=None):
     connection_id = owned.id
-    existing = cached_schema(user_id, connection_id, owned.connection_url)
-    if existing is not None:
+    cacheable = page == 1 and limit == 100 and not q.strip() and requested_names is None
+    existing = cached_schema(user_id, connection_id, owned.connection_url) if cacheable else None
+    if existing is not None and "page" in existing:
         return existing
     engine = _engine(owned)
     try:
@@ -105,7 +108,12 @@ def connection_schema(owned, user_id):
             tables = []
             # PostgreSQL implements bulk catalog reflection. Other dialects
             # may internally fall back to individual lookups.
-            selected = names[:100]
+            total = len(names)
+            if requested_names is not None:
+                names = [name for name in names if name in requested_names]
+            if q.strip():
+                names = [name for name in names if q.strip().casefold() in name.casefold()]
+            selected = names[(page-1)*limit:page*limit]
             bulk = None
             if selected and engine.dialect.name == "postgresql":
                 try:
@@ -128,8 +136,10 @@ def connection_schema(owned, user_id):
                                       "referred_columns": fk["referred_columns"]} for fk in fks],
                 })
             payload = {"dialect": engine.dialect.name, "tables": tables,
-                       "total_tables": len(names), "truncated": len(names) > 100}
-            save_schema(user_id, connection_id, owned.connection_url, payload)
+                       "total_tables": total, "matching_tables": len(names), "page": page, "page_size": limit,
+                       "has_next": page*limit < len(names), "truncated": page*limit < len(names) or page > 1}
+            if cacheable:
+                save_schema(user_id, connection_id, owned.connection_url, payload)
             return payload
     except Exception:
         raise HTTPException(503, "Database schema is unavailable") from None
