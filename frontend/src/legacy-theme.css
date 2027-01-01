@@ -188,3 +188,8 @@ button{transition:background-color .15s,color .15s,border-color .15s}
 .room-message .room-reply{white-space:pre-wrap;margin-top:8px}
 .room-tabs .selected{background:var(--text);color:var(--inverse)}
 .room-composer textarea{min-height:90px;resize:vertical}
+.catalog-paging{display:grid;gap:6px;padding:8px;border-top:1px solid var(--dot)}
+.catalog-paging .analytics-actions{display:flex;flex-wrap:wrap;font-size:12px}
+.dashboard-builder{border:1px solid var(--border);padding:12px;display:grid;gap:10px}
+.dashboard-builder input{min-width:0;max-width:100%}
+.dashboard-builder .analytics-list{flex-wrap:wrap}

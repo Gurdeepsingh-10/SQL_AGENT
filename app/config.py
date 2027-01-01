@@ -163,6 +163,7 @@ class Settings(BaseSettings):
     METRICS_SCRAPE_TOKEN: str = ""
     WRITE_SQLITE_DIRECTORY: str = ""
     TARGET_POSTGRES_PORTS: str = "5432"
+    TARGET_DATABASE_CA_FILE: str = ""
     ENABLE_MYSQL_TARGETS: bool = False
     TARGET_MYSQL_PORTS: str = "3306"
     LOCAL_DUCKDB_DIRECTORY: str = ""

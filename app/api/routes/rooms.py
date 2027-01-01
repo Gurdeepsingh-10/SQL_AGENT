@@ -232,9 +232,10 @@ def close_room(room_id: int, user: User = Depends(get_current_user), db: Session
 
 
 @router.get("/{room_id}/schema")
-def schema(room_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def schema(room_id: int, page: int = Query(1, ge=1, le=10000), limit: int = Query(100, ge=1, le=100),
+           q: str = Query("", max_length=120), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     room, _, conn = room_access(db, user, room_id)
-    return connection_schema(conn, room.owner_id)
+    return connection_schema(conn, room.owner_id, page, limit, q)
 
 
 @router.get("/{room_id}/turns")

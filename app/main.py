@@ -35,7 +35,7 @@ logger = get_logger(__name__)
 app = FastAPI(
     title=settings.APP_NAME,
     description="AI-powered SQL Agent that enables non-technical users to interact with databases using natural language",
-    version="2.0.0-dev",
+    version="2.0.0",
     docs_url="/docs",
     redoc_url="/redoc"
 )

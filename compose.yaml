@@ -1,7 +1,7 @@
 # Local/staging multi-replica topology; see deploy/README.md before use.
 name: sql-agent
 x-api: &api
-  image: sql-agent:revival
+  image: ${SQL_AGENT_IMAGE:-sql-agent:revival}
   build: .
   env_file: .env
   environment: &runtime

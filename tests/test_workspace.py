@@ -49,3 +49,28 @@ def test_workspace_end_to_end(client, tmp_path, monkeypatch):
     assert client.delete(prefix + "/history", headers=owner).status_code == 204
     assert client.get(prefix + "/history", headers=owner).json() == []
     assert client.delete(f"/connections/{response.json()['id']}", headers=owner).status_code == 204
+
+
+def test_catalog_pagination_and_search_beyond_first_page(client, tmp_path, monkeypatch):
+    path = tmp_path / "catalog.db"
+    engine = create_engine(f"sqlite:///{path}")
+    with engine.begin() as conn:
+        for index in range(105):
+            conn.exec_driver_sql(f"CREATE TABLE table_{index:03d} (value INTEGER)")
+    engine.dispose()
+    monkeypatch.setattr(settings, "LOCAL_SQLITE_DIRECTORY", str(tmp_path))
+    owner = register(client, "catalogowner")
+    other = register(client, "catalogother")
+    cid = client.post("/connections/add", headers=owner, json={"connection_name":"Catalog","connection_url":f"sqlite:///{path}"}).json()["id"]
+    base = f"/workspace/{cid}/schema"
+    first = client.get(base, headers=owner).json()
+    assert len(first["tables"]) == 100 and first["has_next"] and first["total_tables"] == 105
+    second = client.get(base+"?page=2",headers=owner).json()
+    assert len(second["tables"]) == 5 and not second["has_next"]
+    match = client.get(base+"?q=table_104",headers=owner).json()
+    assert match["matching_tables"] == 1 and match["tables"][0]["name"] == "table_104"
+    assert client.get(base+"?page=2",headers=other).status_code == 404
+    assert client.get(base+"?limit=101",headers=owner).status_code == 422
+    # Migration and import can target a table beyond the first catalog page.
+    assert client.post(f"/analytics/{cid}/migration-draft",headers=owner,json={"target":"postgresql","tables":["table_104"]}).status_code==200
+    assert client.post(f"/analytics/{cid}/import-draft",headers=owner,json={"table":"table_104","columns":["value"],"rows":[[1]]}).status_code==200

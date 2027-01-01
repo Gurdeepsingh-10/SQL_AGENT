@@ -1,9 +1,16 @@
-# Disposable test-only read-only file shared by both API replicas and worker.
+# Disposable CI fixtures; never include this override in a production stack.
 x-fixture: &fixture
   environment:
     LOCAL_SQLITE_DIRECTORY: /ci-data
+    ALLOW_PRIVATE_TARGET_DATABASES: "true"
+    TARGET_DATABASE_CA_FILE: /target-ca/target.crt
+    ENABLE_SQL_MUTATIONS: "true"
   volumes:
     - ./deploy/ci-data:/ci-data:ro
+    - target_ca:/target-ca:ro
+  depends_on:
+    target-db:
+      condition: service_healthy
 services:
   api1:
     <<: *fixture
@@ -11,3 +18,31 @@ services:
     <<: *fixture
   worker:
     <<: *fixture
+  target-db:
+    image: sql-agent-ci-target:staging
+    build:
+      context: deploy
+      dockerfile: metadata.Dockerfile
+    entrypoint: ["sh", "/ci-target-entrypoint.sh"]
+    command: ["postgres"]
+    environment:
+      POSTGRES_USER: ci_target_owner
+      POSTGRES_DB: ci_target
+      POSTGRES_PASSWORD: ci-disposable-owner
+    volumes:
+      - ./deploy/ci-target-entrypoint.sh:/ci-target-entrypoint.sh:ro
+      - ./deploy/ci-target.sql:/docker-entrypoint-initdb.d/01-target.sql:ro
+      - target_ca:/target-ca
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ci_target_owner -d ci_target"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+    networks: [backend]
+  backup:
+    environment:
+      SQL_AGENT_BACKUP_DRILL: "1"
+    volumes:
+      - ./deploy/ci-restore-drill.sh:/ci-restore-drill.sh:ro
+volumes:
+  target_ca:

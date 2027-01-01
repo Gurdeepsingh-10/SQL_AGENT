@@ -14,6 +14,8 @@ def enforce_budget(request, user):
     path = request.url.path
     if request.method == "GET" and path.startswith("/rooms"):
         group, maximum = "room-read", 120
+    elif request.method == "GET" and re.fullmatch(r"/workspace/\d+/schema", path):
+        group, maximum = "catalog", 60
     elif request.method not in {"POST", "PUT", "DELETE"}:
         return
     elif path == "/agent/query" or re.fullmatch(r"/analytics/\d+/report", path):
