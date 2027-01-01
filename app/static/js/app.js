@@ -1,3 +1,9 @@
+function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, char => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    })[char]);
+}
+
 // API Base URL
 const API_BASE = "";
 
@@ -99,7 +105,8 @@ function initHeroDemo() {
 // State
 // ============================================================
 let currentUser = null;
-let token = localStorage.getItem("sql_agent_token");
+localStorage.removeItem("sql_agent_token");
+let token = sessionStorage.getItem("sql_agent_token");
 // Restore the last-used connection ID from localStorage so it survives page refreshes
 let currentConnectionId = (() => {
     const saved = localStorage.getItem("sql_agent_connection_id");
@@ -225,7 +232,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (logoutBtnNav) {
         logoutBtnNav.addEventListener("click", () => {
             token = null;
-            localStorage.removeItem("sql_agent_token");
+            sessionStorage.removeItem("sql_agent_token");
             // NOTE: We intentionally keep sql_agent_connection_id in localStorage
             // so it auto-restores when the user logs back in.
             location.reload();
@@ -285,7 +292,7 @@ loginForm.addEventListener("submit", async (e) => {
 
         if (response.ok) {
             token = data.access_token;
-            localStorage.setItem("sql_agent_token", token);
+            sessionStorage.setItem("sql_agent_token", token);
             currentUser = { email };
             showDashboard();
             fetchConnections();
@@ -381,7 +388,7 @@ async function fetchConnections() {
 
         if (response.status === 401) {
             token = null;
-            localStorage.removeItem("sql_agent_token");
+            sessionStorage.removeItem("sql_agent_token");
             location.reload();
             return;
         }
@@ -580,7 +587,8 @@ async function _sendQuery(queryText, confirmed = false) {
         return;
     }
 
-    const loadingId = addMessage("agent", "Processing... <span class='blink'>_</span>");
+    if (!window.confirm("Allow this question and database schema to be sent to the configured AI providers?")) return;
+    const loadingId = addMessage("agent", "Processing…");
 
     try {
         const response = await fetch(`${API_BASE}/agent/query`, {
@@ -592,7 +600,8 @@ async function _sendQuery(queryText, confirmed = false) {
             body: JSON.stringify({
                 query: queryText,
                 connection_id: currentConnectionId,
-                confirmed: confirmed,
+                confirmed: false,
+                allow_external_ai: true,
             })
         });
 
@@ -602,7 +611,7 @@ async function _sendQuery(queryText, confirmed = false) {
 
         if (response.status === 401) {
             addMessage("agent", "⚠️ Your session has expired. Please log in again.");
-            token = null; localStorage.removeItem("sql_agent_token");
+            token = null; sessionStorage.removeItem("sql_agent_token");
             setTimeout(() => location.reload(), 1500); return;
         }
         if (response.status === 403) { addMessage("agent", "⛔ Access denied."); return; }
@@ -711,7 +720,7 @@ function addMessage(role, content, extraHtml = null) {
     const div = document.createElement("div");
     div.className = `message ${role}`;
 
-    let formattedContent = content
+    let formattedContent = escapeHtml(content)
         .replace(/```sql([\s\S]*?)```/g, "<pre><code>$1</code></pre>")
         .replace(/```([\s\S]*?)```/g, "<pre><code>$1</code></pre>")
         .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
@@ -741,12 +750,12 @@ function createTableFromResults(results) {
     const headers = Object.keys(results[0]);
 
     let html = `<div class="table-container"><table><thead><tr>`;
-    headers.forEach(h => html += `<th>${h}</th>`);
+    headers.forEach(h => html += `<th>${escapeHtml(h)}</th>`);
     html += `</tr></thead><tbody>`;
 
     results.forEach(row => {
         html += `<tr>`;
-        headers.forEach(h => html += `<td>${row[h] !== null ? row[h] : 'NULL'}</td>`);
+        headers.forEach(h => html += `<td>${escapeHtml(row[h] !== null ? row[h] : 'NULL')}</td>`);
         html += `</tr>`;
     });
 
@@ -808,7 +817,7 @@ function _setKpi(id, value, extraStyle = '') {
     const el = document.getElementById(id);
     if (!el) return;
     const v = el.querySelector('.kpi-value') || el;
-    v.innerHTML = value;
+    v.textContent = value;
     if (extraStyle) v.style.cssText += extraStyle;
 }
 
@@ -1010,10 +1019,10 @@ async function _loadDbTelemetry(connectionId) {
                 const bar = `<div style="height:6px;width:100%;background:var(--border-color);border-radius:3px;overflow:hidden">
                               <div style="height:100%;width:${pct}%;background:${col};border-radius:3px"></div></div>`;
                 html += `<tr>
-                    <td><strong>${name}</strong></td>
-                    <td style="font-variant-numeric:tabular-nums">${info.row_count.toLocaleString()}</td>
+                    <td><strong>${escapeHtml(name)}</strong></td>
+                    <td style="font-variant-numeric:tabular-nums">${escapeHtml(info.row_count.toLocaleString())}</td>
                     <td style="min-width:80px">${bar}<span style="font-size:0.72rem;opacity:0.6">${pct}%</span></td>
-                    <td>${info.col_count}</td>
+                    <td>${escapeHtml(info.col_count)}</td>
                     <td>${pkBadge}</td>
                 </tr>`;
             });
@@ -1044,7 +1053,7 @@ async function _loadAgentTelemetry(connectionId) {
         _setKpi('kpi-peak-latency', m.peak_latency ?? '--');
         _setKpi('kpi-total-queries', m.total_queries);
         _setKpi('kpi-success-rate', m.success_rate);
-        _setKpi('kpi-tokens', `<span style="font-size:0.9rem">${m.token_display ?? '--'}</span>`);
+        _setKpi('kpi-tokens', m.token_display ?? '--');
         _setKpi('kpi-cost', m.est_cost_usd ?? '--');
         _setKpi('kpi-avg-tokens', m.avg_tokens_per_query ?? '--');
 
@@ -1187,9 +1196,9 @@ function renderQueryHistory(historyList) {
         const shortPrompt = q.prompt.length > 60 ? q.prompt.substring(0, 60) + '…' : q.prompt;
         tr.innerHTML = `
             <td style="white-space:nowrap">${formatDate(q.timestamp)}</td>
-            <td title="${q.prompt.replace(/"/g, '&quot;')}">${shortPrompt}</td>
-            <td><code style="font-size:0.78rem;opacity:0.8">${q.intent}</code></td>
-            <td>${q.latency}s</td>
+            <td title="${escapeHtml(q.prompt)}">${escapeHtml(shortPrompt)}</td>
+            <td><code style="font-size:0.78rem;opacity:0.8">${escapeHtml(q.intent)}</code></td>
+            <td>${escapeHtml(q.latency)}s</td>
             <td>${badge}</td>
         `;
         tbody.appendChild(tr);

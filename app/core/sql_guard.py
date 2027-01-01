@@ -1,127 +1,121 @@
+"""Dialect-aware, fail-closed SQL admission policy.
+
+Parsing is not a substitute for least-privilege database credentials. The
+executor must independently enforce the policy and database read-only mode.
+Only a single, supported statement is admitted; unknown syntax is rejected.
 """
-SQL Safety Guard — Confirmation Layer for DDL/DML + Row-Cap Enforcement.
-
-Instead of hard-blocking destructive queries, this module *classifies* SQL
-statements by risk level so the agent can pause execution and ask the user
-to explicitly confirm before modifying the database.
-
-Risk levels:
-  SAFE      → SELECT / SHOW / EXPLAIN — execute immediately
-  CONFIRM   → INSERT / UPDATE / DELETE — pause and ask user
-  DANGER    → DROP / TRUNCATE / ALTER / CREATE / GRANT — require explicit confirmation
-  BLOCKED   → empty / unparseable / raw injection attempts
-"""
-
-import re
 from typing import Literal, Optional
-from app.utils.logger import get_logger
 
-logger = get_logger(__name__)
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import ErrorLevel
 
 RiskLevel = Literal["SAFE", "CONFIRM", "DANGER", "BLOCKED"]
-
-# ── DDL nodes that require the strongest "DANGER" warning ─────────────────────
-_DDL_NODES = frozenset({
-    "Drop", "Truncate", "AlterTable", "AlterColumn",
-    "Create", "Grant", "Revoke",
+MAX_RESULT_ROWS = 500
+MAX_SQL_LENGTH = 50_000
+_DIALECTS = {"postgresql": "postgres", "postgres": "postgres", "sqlite": "sqlite",
+             "mysql": "mysql", "mariadb": "mysql", "duckdb": "duckdb"}
+_QUERY_TYPES = (exp.Select, exp.Union, exp.Intersect, exp.Except)
+_DML = frozenset({"Insert", "Update", "Delete", "Merge"})
+_DDL = frozenset({"Create", "Drop", "Alter", "AlterTable", "TruncateTable", "Truncate"})
+_BLOCKED_NODES = frozenset({
+    "Command", "Into", "Lock", "Grant", "Revoke", "Copy", "Execute", "ExecuteSql",
+    "Transaction", "Commit", "Rollback", "Set", "Use", "Attach", "Detach",
+    "Pragma", "LoadData", "Install", "Export", "Import", "Kill", "Hint",
+    "Fetch", "Parameter", "SessionParameter", "PropertyEQ",
+})
+# Unknown/UDF functions can have arbitrary side effects, even inside SELECT.
+# Only common analytical built-ins are admitted when SQLGlot cannot type them.
+_ANONYMOUS_ALLOW = frozenset({
+    "ROUND", "COALESCE", "NULLIF", "ABS", "LOWER", "UPPER", "TRIM", "LENGTH",
+    "CHAR_LENGTH", "SUBSTR", "SUBSTRING", "REPLACE", "CONCAT", "CONCAT_WS",
+    "DATE", "DATETIME", "TIME", "STRFTIME", "JULIANDAY", "UNIXEPOCH",
+    "DATE_TRUNC", "DATE_PART", "TO_CHAR", "TO_DATE", "TO_TIMESTAMP",
+    "GREATEST", "LEAST", "CEIL", "FLOOR", "POWER", "SQRT", "MOD",
+    "GROUP_CONCAT", "STRING_AGG", "ARRAY_AGG", "JSON_AGG", "JSONB_AGG",
+    "JSON_EXTRACT", "JSON_EXTRACT_PATH", "JSON_EXTRACT_PATH_TEXT",
+    "IFNULL", "IF", "IIF", "TOTAL", "GENERATE_SERIES",
+})
+_UNSAFE_FUNCTIONS = frozenset({
+    "PG_SLEEP", "PG_READ_FILE", "PG_READ_BINARY_FILE", "PG_LS_DIR", "PG_STAT_FILE",
+    "PG_LOGICAL_EMIT_MESSAGE", "PG_NOTIFY", "SET_CONFIG", "NEXTVAL", "SETVAL",
+    "LOAD_FILE", "LOAD_EXTENSION", "READFILE", "WRITEFILE", "SLEEP",
+    "BENCHMARK", "DBLINK", "HTTP_GET", "HTTP_POST", "READ_CSV", "READ_PARQUET",
+    "READ_JSON", "READ_BLOB", "CURRENT_SETTING",
 })
 
-# ── DML nodes that require "CONFIRM" ─────────────────────────────────────────
-_DML_NODES = frozenset({"Insert", "Update", "Delete", "Merge"})
 
-# ── Regex fallback for when sqlglot cannot parse ──────────────────────────────
-_DDL_RE = re.compile(
-    r"^\s*(DROP|TRUNCATE|ALTER|CREATE|GRANT|REVOKE)\b",
-    re.IGNORECASE,
-)
-_DML_RE = re.compile(
-    r"^\s*(INSERT|UPDATE|DELETE|MERGE)\b",
-    re.IGNORECASE,
-)
-
-# ── Response size cap ─────────────────────────────────────────────────────────
-MAX_RESULT_ROWS = 500
-
-# ── User-friendly explanations for each risk ─────────────────────────────────
-_RISK_MESSAGES = {
-    "CONFIRM": (
-        "⚠️ This query will **modify data** in your database.\n"
-        "Please review it carefully before confirming execution."
-    ),
-    "DANGER": (
-        "🚨 This query will **permanently alter or destroy** database objects "
-        "(e.g., DROP, TRUNCATE, ALTER). This action **cannot be undone**.\n"
-        "Confirm only if you are absolutely certain."
-    ),
-}
-
-
-def classify_sql_risk(sql: str) -> tuple[RiskLevel, Optional[str]]:
-    """
-    Classify the risk level of a SQL statement.
-
-    Returns:
-        (risk_level, user_message)
-        - "SAFE"    → execute immediately, no message
-        - "CONFIRM" → pause, show message, wait for user confirmation
-        - "DANGER"  → pause, show strong warning, wait for user confirmation
-        - "BLOCKED" → reject outright (empty / pure injection attempt)
-    """
-    if not sql or not sql.strip():
-        return "BLOCKED", "Empty SQL statement."
-
-    # ── AST Path (fast + accurate) ─────────────────────────────────────────
+def _parse_one(sql: str, dialect: str) -> exp.Expression:
+    if not isinstance(sql, str) or not sql.strip():
+        raise ValueError("Empty SQL statement.")
+    if len(sql) > MAX_SQL_LENGTH:
+        raise ValueError("SQL statement exceeds the length limit.")
+    if dialect not in _DIALECTS:
+        raise ValueError("Unsupported database dialect.")
     try:
-        import sqlglot
-        for stmt in sqlglot.parse(sql):
-            if stmt is None:
-                continue
-            node_type = type(stmt).__name__
+        statements = [s for s in sqlglot.parse(sql, read=_DIALECTS[dialect],
+                                              error_level=ErrorLevel.RAISE) if s is not None]
+    except Exception:
+        raise ValueError("SQL could not be safely parsed.") from None
+    if len(statements) != 1:
+        raise ValueError("Exactly one SQL statement is required.")
+    return statements[0]
 
-            if node_type in _DDL_NODES:
-                logger.info(f"[SQL Guard] DANGER classified [{node_type}]: {sql[:80]}")
-                return "DANGER", _RISK_MESSAGES["DANGER"]
 
-            if node_type in _DML_NODES:
-                logger.info(f"[SQL Guard] CONFIRM classified [{node_type}]: {sql[:80]}")
-                return "CONFIRM", _RISK_MESSAGES["CONFIRM"]
-
+def _risk(statement: exp.Expression) -> tuple[RiskLevel, Optional[str]]:
+    kind = type(statement).__name__
+    for node in statement.walk():
+        node_type = type(node).__name__
+        if node_type in _BLOCKED_NODES:
+            return "BLOCKED", "Administrative, locking, or unsupported SQL is not allowed."
+        if node is not statement and node_type in (_DML | _DDL):
+            return "BLOCKED", "Nested data or schema modifications are not allowed."
+        if isinstance(node, exp.Dot) and isinstance(node.expression, exp.Func):
+            return "BLOCKED", "Schema-qualified functions are not allowed."
+        if isinstance(node, exp.Table) and not isinstance(node.this, exp.Identifier):
+            return "BLOCKED", "Table-valued functions and external data sources are not allowed."
+        if isinstance(node, exp.Func):
+            function_name = (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).upper()
+            if function_name in _UNSAFE_FUNCTIONS:
+                return "BLOCKED", "This SQL function is not allowed."
+            if isinstance(node, exp.Anonymous) and function_name not in _ANONYMOUS_ALLOW:
+                return "BLOCKED", "Unrecognized SQL function; execution is disabled."
+    if isinstance(statement, _QUERY_TYPES):
         return "SAFE", None
-
-    except ImportError:
-        logger.warning("[SQL Guard] sqlglot not installed — using regex fallback")
-    except Exception as exc:
-        logger.warning(f"[SQL Guard] AST error ({exc}) — using regex fallback")
-
-    # ── Regex Fallback ─────────────────────────────────────────────────────
-    if _DDL_RE.match(sql):
-        return "DANGER", _RISK_MESSAGES["DANGER"]
-    if _DML_RE.match(sql):
-        return "CONFIRM", _RISK_MESSAGES["CONFIRM"]
-
-    return "SAFE", None
+    if kind in _DML:
+        return "CONFIRM", "This statement modifies data and requires explicit approval."
+    if kind in _DDL:
+        return "DANGER", "This statement alters database structure and requires explicit approval."
+    return "BLOCKED", "This SQL statement type is not supported."
 
 
-def inject_row_limit(sql: str, limit: int = MAX_RESULT_ROWS) -> str:
+def classify_sql_risk(sql: str, dialect: str = "postgresql") -> tuple[RiskLevel, Optional[str]]:
+    try:
+        return _risk(_parse_one(sql, dialect))
+    except ValueError as exc:
+        return "BLOCKED", str(exc)
+    except Exception:
+        return "BLOCKED", "SQL safety validation failed."
+
+
+def inject_row_limit(sql: str, limit: int = MAX_RESULT_ROWS, dialect: str = "postgresql") -> str:
+    """Return canonical read-only SQL capped at the outermost query level.
+
+    The original untrusted text is never executed when the parser rejects it.
+    An existing smaller literal LIMIT is preserved; literals and nested limits
+    are not modified. Unknown or non-read-only statements raise ValueError.
     """
-    Cap SELECT result sets to `limit` rows.
-    - If LIMIT already present and ≤ cap → unchanged.
-    - If LIMIT > cap → reduced to cap.
-    - If no LIMIT → appended.
-    Non-SELECT statements pass through unchanged.
-    """
-    stripped = sql.strip().rstrip(";")
-    if not stripped.upper().startswith("SELECT"):
-        return sql
-
-    existing = re.search(r"\bLIMIT\s+(\d+)", stripped, re.IGNORECASE)
-    if existing:
-        val = int(existing.group(1))
-        if val <= limit:
-            return sql
-        safe = re.sub(r"\bLIMIT\s+\d+", f"LIMIT {limit}", stripped, flags=re.IGNORECASE)
-        logger.debug(f"[Row-cap] LIMIT {val} → {limit}")
-        return safe + ";"
-
-    logger.debug(f"[Row-cap] Appended LIMIT {limit}")
-    return stripped + f" LIMIT {limit};"
+    if not isinstance(limit, int) or not 1 <= limit <= MAX_RESULT_ROWS + 1:
+        raise ValueError("Invalid result row limit.")
+    statement = _parse_one(sql, dialect)
+    risk, message = _risk(statement)
+    if risk != "SAFE":
+        raise ValueError(message or "Only read-only SQL is enabled.")
+    existing_limit = statement.args.get("limit")
+    if existing_limit is not None:
+        value = existing_limit.expression
+        if not isinstance(value, exp.Literal) or not value.is_int or int(value.this) < 0:
+            raise ValueError("LIMIT must be a non-negative integer literal.")
+        limit = min(int(value.this), limit)
+    statement = statement.limit(limit)
+    return statement.sql(dialect=_DIALECTS[dialect], unsupported_level=ErrorLevel.RAISE)

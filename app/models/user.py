@@ -24,5 +24,11 @@ class User(Base):
     query_history = relationship("QueryHistory", back_populates="user", cascade="all, delete-orphan")
     connections = relationship("UserConnection", back_populates="user", cascade="all, delete-orphan")
     
+    role_assignment = relationship("RoleAssignment", uselist=False, cascade="all, delete-orphan")
+
+    @property
+    def role(self):
+        return self.role_assignment.role if self.role_assignment and self.role_assignment.role == "admin" else "user"
+
     def __repr__(self):
         return f"<User(id={self.id}, email={self.email}, username={self.username})>"

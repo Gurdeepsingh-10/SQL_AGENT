@@ -1,22 +1,20 @@
 """
-SQL Executor — Production-Grade v2.
-Safely executes validated SQL queries with retry logic and error classification.
-
-Enhancements over v1:
-- Retry logic with exponential backoff for transient DB errors
-- Error classification: transient vs permanent vs permission vs schema errors
-- Result validation before returning to agent loop
-- Configurable result size limits to prevent memory exhaustion
-- Execution plan retrieval (EXPLAIN) for debugging
-- Batch execution with atomic rollback on failure
+Read-only execution boundary for SQLite and PostgreSQL.
+Enforces the AST policy, database read-only controls, row caps and statement deadlines.
 """
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from typing import Dict, Any, List, Optional
 import time
+from threading import Timer
+import json
+import base64
 from app.utils.logger import get_logger
 from app.config import settings
+from app.core.sql_guard import inject_row_limit, MAX_RESULT_ROWS
+from app.core.metrics import SQL_EXECUTIONS
+from sqlglot.errors import SqlglotError
 
 logger = get_logger(__name__)
 
@@ -59,9 +57,6 @@ _PERMANENT_ERROR_PATTERNS = [
     "check constraint",
 ]
 
-_MAX_RETRIES = 3
-_RETRY_BASE_DELAY = 0.5  # seconds
-_MAX_RESULT_ROWS = 10_000  # Safety cap on result set size
 
 
 def _classify_error(error_message: str) -> str:
@@ -90,6 +85,16 @@ def _classify_error(error_message: str) -> str:
 # SQLExecutor
 # ---------------------------------------------------------------------------
 
+
+def _mysql_read_transaction(connection, timeout):
+    # Fail closed for versions which cannot enforce these statement budgets.
+    if getattr(connection.dialect, "is_mariadb", False):
+        connection.exec_driver_sql(f"SET SESSION max_statement_time = {max(0.001, float(timeout))}")
+    else:
+        connection.exec_driver_sql(f"SET SESSION MAX_EXECUTION_TIME = {max(1, int(timeout * 1000))}")
+    connection.exec_driver_sql("START TRANSACTION READ ONLY")
+
+
 class SQLExecutor:
     """
     Executes SQL queries safely with retry logic, error classification,
@@ -103,229 +108,191 @@ class SQLExecutor:
     # Primary execution with retry
     # ------------------------------------------------------------------
 
-    def execute_query(
+    def execute_query(self, sql, params=None, max_rows=MAX_RESULT_ROWS, *, timeout=None):
+        outcome = self._execute_query(sql, params, max_rows, timeout=timeout)
+        dialect = self.engine.dialect.name
+        SQL_EXECUTIONS.labels(dialect if dialect in {"sqlite", "postgresql", "mysql", "duckdb"} else "other",
+                              "success" if outcome["success"] else "failure").inc()
+        return outcome
+
+    def _execute_query(
         self,
         sql: str,
         params: Optional[Dict[str, Any]] = None,
-        max_rows: int = _MAX_RESULT_ROWS,
-    ) -> Dict[str, Any]:
-        """
-        Execute a SQL query with retry logic for transient errors.
-
-        Returns:
-            {
-                "success": bool,
-                "data": Optional[List[Dict]],
-                "row_count": int,
-                "columns": List[str],
-                "execution_time": float,
-                "message": str,
-                "error": Optional[str],
-                "error_type": Optional[str],  # transient/schema/permission/permanent
-                "truncated": bool,             # True if result was capped at max_rows
-            }
-        """
-        last_error: Optional[Exception] = None
-        last_error_type = "permanent"
-
-        for attempt in range(_MAX_RETRIES):
-            start_time = time.time()
-            try:
-                result = self._execute_once(sql, params, max_rows)
-                result["attempt"] = attempt + 1
-                return result
-
-            except Exception as e:
-                execution_time = time.time() - start_time
-                error_message = str(e)
-                error_type = _classify_error(error_message)
-                last_error = e
-                last_error_type = error_type
-
-                logger.warning(
-                    f"[SQLExecutor] Attempt {attempt+1} failed "
-                    f"(type={error_type}): {error_message[:200]}"
-                )
-
-                if error_type == "transient" and attempt < _MAX_RETRIES - 1:
-                    delay = _RETRY_BASE_DELAY * (2 ** attempt)
-                    logger.info(f"[SQLExecutor] Retrying in {delay:.1f}s...")
-                    time.sleep(delay)
-                else:
-                    # Non-transient or final attempt — don't retry
-                    break
-
-        # All attempts exhausted
-        error_message = str(last_error) if last_error else "Unknown error"
-        logger.error(f"[SQLExecutor] All attempts failed: {error_message}")
-
-        return {
-            "success": False,
-            "data": None,
-            "row_count": 0,
-            "columns": [],
-            "execution_time": 0.0,
-            "error": error_message,
-            "error_type": last_error_type,
-            "truncated": False,
-            "message": f"Query failed ({last_error_type}): {error_message}",
-        }
-
-    def _execute_once(
-        self,
-        sql: str,
-        params: Optional[Dict[str, Any]],
-        max_rows: int,
-    ) -> Dict[str, Any]:
-        """Single execution attempt — raises on error."""
-        start_time = time.time()
-
-        with self.engine.connect() as connection:
-            with connection.begin():
-                result = connection.execute(text(sql), params or {})
-
-                sql_upper = sql.strip().upper()
-                is_select = sql_upper.startswith("SELECT") or sql_upper.startswith("WITH")
-
-                if is_select:
-                    rows = result.fetchmany(max_rows + 1)  # Fetch one extra to detect truncation
-                    columns = list(result.keys())
-                    truncated = len(rows) > max_rows
-                    if truncated:
-                        rows = rows[:max_rows]
-
-                    data = [dict(zip(columns, row)) for row in rows]
-                    execution_time = time.time() - start_time
-
-                    logger.info(
-                        f"[SQLExecutor] SELECT returned {len(data)} rows "
-                        f"in {execution_time:.3f}s"
-                        + (" (truncated)" if truncated else "")
-                    )
-
-                    return {
-                        "success": True,
-                        "data": data,
-                        "row_count": len(data),
-                        "columns": columns,
-                        "execution_time": execution_time,
-                        "truncated": truncated,
-                        "error": None,
-                        "error_type": None,
-                        "message": (
-                            f"Query returned {len(data)} row(s)"
-                            + (" (result capped at max rows)" if truncated else "")
-                        ),
-                    }
-                else:
-                    row_count = result.rowcount
-                    execution_time = time.time() - start_time
-
-                    # Detect DDL — DDL returns rowcount=-1 on most databases
-                    is_ddl = any(
-                        sql_upper.startswith(kw)
-                        for kw in ("CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME")
-                    )
-
-                    if is_ddl:
-                        logger.info(
-                            f"[SQLExecutor] DDL executed successfully in {execution_time:.3f}s"
-                        )
-                        return {
-                            "success": True,
-                            "data": None,
-                            "row_count": -1,  # DDL convention
-                            "is_ddl": True,
-                            "columns": [],
-                            "execution_time": execution_time,
-                            "truncated": False,
-                            "error": None,
-                            "error_type": None,
-                            "message": "DDL statement executed successfully",
-                        }
-
-                    logger.info(
-                        f"[SQLExecutor] DML affected {row_count} rows "
-                        f"in {execution_time:.3f}s"
-                    )
-
-                    return {
-                        "success": True,
-                        "data": None,
-                        "row_count": row_count,
-                        "is_ddl": False,
-                        "columns": [],
-                        "execution_time": execution_time,
-                        "truncated": False,
-                        "error": None,
-                        "error_type": None,
-                        "message": f"Query affected {row_count} row(s)",
-                    }
-
-    # ------------------------------------------------------------------
-    # Timeout-protected execution
-    # ------------------------------------------------------------------
-
-    def execute_with_timeout(
-        self,
-        sql: str,
-        params: Optional[Dict[str, Any]] = None,
+        max_rows: int = MAX_RESULT_ROWS,
+        *,
         timeout: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Execute with configurable timeout (uses settings default)."""
-        timeout = timeout or settings.QUERY_TIMEOUT_SECONDS
-        logger.info(f"[SQLExecutor] Executing with {timeout}s timeout")
-        # TODO: Implement true async cancellation via asyncio.wait_for
-        return self.execute_query(sql, params)
+        """Execute a single validated, read-only SQL statement.
 
-    # ------------------------------------------------------------------
-    # Batch execution
-    # ------------------------------------------------------------------
+        Safety is checked here even when the caller bypasses the agent graph.
+        Only SQLite/PostgreSQL have tested database-side read-only enforcement.
+        Mutations must use a separate, explicitly authorized execution path.
+        """
+        start = time.monotonic()
+        dialect = self.engine.dialect.name
+        try:
+            if dialect not in {"sqlite", "postgresql", "mysql", "duckdb"}:
+                raise ValueError("Read-only enforcement is not available for this database.")
+            if params:
+                raise ValueError("Parameterized execution is not yet supported by this interface.")
+            if not isinstance(max_rows, int) or not 1 <= max_rows <= MAX_RESULT_ROWS:
+                raise ValueError("Invalid result row limit.")
+            safe_sql = inject_row_limit(sql, max_rows + 1, dialect)
+            timeout = settings.QUERY_TIMEOUT_SECONDS if timeout is None else timeout
+            if not isinstance(timeout, (int, float)) or not 0 < timeout <= 120:
+                raise ValueError("Invalid query timeout.")
+        except (ValueError, SqlglotError):
+            return self._failure("validation", "SQL is unsupported or blocked by the read-only policy.")
 
-    def execute_batch(
-        self, queries: List[Dict[str, Any]]
-    ) -> List[Dict[str, Any]]:
-        """
-        Execute multiple queries atomically.
-        Stops on first error and returns all results up to that point.
-        """
-        results = []
-        for query_info in queries:
-            sql = query_info.get("sql", "")
-            params = query_info.get("params")
-            result = self.execute_query(sql, params)
-            results.append(result)
-            if not result["success"]:
-                logger.warning("[SQLExecutor] Batch stopped due to error")
+        try:
+            with self.engine.connect() as connection:
+                if dialect == "postgresql":
+                    with connection.begin():
+                        connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                        milliseconds = max(1, int(timeout * 1000))
+                        connection.exec_driver_sql(f"SET LOCAL statement_timeout = {milliseconds}")
+                        # Server-side cursor prevents buffering an unbounded result.
+                        result = connection.execution_options(stream_results=True).exec_driver_sql(safe_sql)
+                        try:
+                            return self._read_result(result, max_rows, start)
+                        finally:
+                            result.close()
+                if dialect == "mysql":
+                    with connection.begin():
+                        _mysql_read_transaction(connection, timeout)
+                        result = connection.execution_options(stream_results=True).exec_driver_sql(safe_sql)
+                        try:
+                            return self._read_result(result, max_rows, start)
+                        finally:
+                            result.close()
+                if dialect == "duckdb":
+                    # The target is opened read-only with external access and extension
+                    # loading disabled. DuckDB interruption is cooperative.
+                    raw = connection.connection.driver_connection
+                    timer = Timer(timeout, raw.interrupt)
+                    timer.daemon = True
+                    timer.start()
+                    try:
+                        result = connection.exec_driver_sql(safe_sql)
+                        try:
+                            return self._read_result(result, max_rows, start)
+                        finally:
+                            result.close()
+                    finally:
+                        timer.cancel()
+                        timer.join()
+                # SQLite lacks SET TRANSACTION READ ONLY. The connection-local
+                # query_only pragma is reset in finally before returning it to the pool.
+                raw = connection.connection.driver_connection
+                previous_mode = raw.execute("PRAGMA query_only").fetchone()[0]
+                raw.execute("PRAGMA query_only = ON")
+                deadline = time.monotonic() + timeout
+                raw.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+                try:
+                    result = connection.exec_driver_sql(safe_sql)
+                    try:
+                        return self._read_result(result, max_rows, start)
+                    finally:
+                        result.close()
+                finally:
+                    raw.set_progress_handler(None, 0)
+                    connection.rollback()
+                    raw.execute(f"PRAGMA query_only = {int(previous_mode)}")
+        except Exception as exc:
+            error_type = _classify_error(str(exc))
+            logger.warning("Read-only execution failed (%s, %s)", error_type, type(exc).__name__)
+            return self._failure(error_type, "Database query failed.", time.monotonic() - start)
+
+    @staticmethod
+    def _failure(error_type: str, message: str, elapsed: float = 0.0) -> Dict[str, Any]:
+        return {"success": False, "data": None, "row_count": 0, "columns": [],
+                "execution_time": elapsed, "error": message, "error_type": error_type,
+                "truncated": False, "message": message}
+
+    @staticmethod
+    def _read_result(result, max_rows: int, start: float) -> Dict[str, Any]:
+        if not result.returns_rows:
+            raise ValueError("Expected a read-only row-returning query.")
+        # Ensure repeated projection names do not overwrite one another.
+        columns = []
+        for key in result.keys():
+            name = str(key)
+            unique = name
+            suffix = 2
+            while unique in columns:
+                unique = f"{name}_{suffix}"
+                suffix += 1
+            columns.append(unique)
+        data = []
+        total_bytes = 0
+        truncated = False
+        for row in result:
+            if len(data) >= max_rows:
+                truncated = True
                 break
-        return results
+            normalized = []
+            for value in row:
+                if isinstance(value, bytes):
+                    value = "base64:" + base64.b64encode(value[:24000]).decode()
+                elif value is not None and not isinstance(value, (str, int, float, bool)):
+                    value = str(value)
+                if isinstance(value, str) and len(value) > 32768:
+                    value = value[:32768] + "…"
+                    truncated = True
+                if isinstance(value, float) and not (-float("inf") < value < float("inf")):
+                    value = str(value)
+                normalized.append(value)
+            record = dict(zip(columns, normalized))
+            total_bytes += len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
+            if total_bytes > 2 * 1024 * 1024:
+                truncated = True
+                break
+            data.append(record)
+        return {"success": True, "data": data, "row_count": len(data), "columns": columns,
+                "execution_time": time.monotonic() - start, "truncated": truncated,
+                "error": None, "error_type": None,
+                "message": f"Query returned {len(data)} row(s)" + (" (result capped)" if truncated else "")}
 
-    # ------------------------------------------------------------------
-    # EXPLAIN
-    # ------------------------------------------------------------------
+    def execute_with_timeout(self, sql: str, params=None, timeout=None) -> Dict[str, Any]:
+        return self.execute_query(sql, params, timeout=timeout)
+
+    def execute_batch(self, queries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Legacy API: reject batch execution until an atomic write workflow exists."""
+        return [self._failure("validation", "Batch execution is disabled.")]
 
     def explain_query(self, sql: str) -> Dict[str, Any]:
-        """Get query execution plan using EXPLAIN."""
+        """Only an admitted read-only statement may be explained, never ANALYZE."""
         try:
-            explain_sql = f"EXPLAIN {sql}"
+            dialect = self.engine.dialect.name
+            if dialect not in {"sqlite", "postgresql", "mysql", "duckdb"}:
+                raise ValueError("Unsupported dialect.")
+            safe_sql = inject_row_limit(sql, dialect=dialect)
             with self.engine.connect() as connection:
-                result = connection.execute(text(explain_sql))
-                rows = result.fetchall()
-                columns = list(result.keys())
-                plan = [dict(zip(columns, row)) for row in rows]
-                return {
-                    "success": True,
-                    "execution_plan": plan,
-                    "message": "Execution plan retrieved",
-                }
-        except Exception as e:
-            logger.error(f"[SQLExecutor] EXPLAIN error: {e}")
-            return {
-                "success": False,
-                "execution_plan": None,
-                "error": str(e),
-                "message": f"Failed to get execution plan: {e}",
-            }
+                with connection.begin():
+                    if dialect == "postgresql":
+                        connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                        connection.exec_driver_sql("SET LOCAL statement_timeout = 5000")
+                    if dialect == "mysql":
+                        _mysql_read_transaction(connection, 5)
+                    prefix = "EXPLAIN QUERY PLAN " if dialect == "sqlite" else "EXPLAIN "
+                    timer = None
+                    if dialect == "duckdb":
+                        timer = Timer(5, connection.connection.driver_connection.interrupt)
+                        timer.daemon = True
+                        timer.start()
+                    try:
+                        result = connection.exec_driver_sql(prefix + safe_sql)
+                        plan = [dict(zip(result.keys(), row)) for row in result.fetchmany(100)]
+                        result.close()
+                    finally:
+                        if timer:
+                            timer.cancel()
+                            timer.join()
+            return {"success": True, "execution_plan": plan, "message": "Execution plan retrieved"}
+        except Exception:
+            return {"success": False, "execution_plan": None, "error": "Unable to retrieve execution plan",
+                    "message": "Unable to retrieve execution plan"}
 
     # ------------------------------------------------------------------
     # Connection test
@@ -339,7 +306,7 @@ class SQLExecutor:
             logger.info("[SQLExecutor] Connection test successful")
             return True
         except Exception as e:
-            logger.error(f"[SQLExecutor] Connection test failed: {e}")
+            logger.warning("Database connectivity test failed (%s)", type(e).__name__)
             return False
 
     # ------------------------------------------------------------------

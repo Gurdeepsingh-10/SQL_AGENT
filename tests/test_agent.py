@@ -35,13 +35,8 @@ class TestCleanSql:
     def test_strips_markdown_fences_and_ends_with_semicolon(self):
         assert _clean_sql("```sql\nSELECT * FROM users;\n```") == "SELECT * FROM users;"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="_clean_sql does not collapse internal whitespace (its docstring says it does); collapsing would also alter string literals. Decide in Phase 2.",
-    )
-    def test_collapses_internal_whitespace(self):
-        cleaned = _clean_sql("SELECT   *   FROM   users")
-        assert "  " not in cleaned
+    def test_preserves_whitespace_in_string_literals(self):
+        assert _clean_sql("SELECT 'two  spaces'") == "SELECT 'two  spaces';"
 
     def test_strips_leading_prose(self):
         assert _clean_sql("Here is the query:\nSELECT 1") == "SELECT 1;"
@@ -67,13 +62,7 @@ class TestSQLValidator:
             "DROP TABLE users;",
             "TRUNCATE TABLE users;",
             "ALTER TABLE users ADD COLUMN test VARCHAR(255);",
-            pytest.param(
-                "GRANT ALL ON users TO public;",
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    reason="GRANT is in none of the validator's keyword lists; the Phase 2 SQL Gate must block it.",
-                ),
-            ),
+            "GRANT ALL ON users TO public;",
         ],
     )
     def test_ddl_blocked_when_ddl_disabled(self, validator, monkeypatch, sql):

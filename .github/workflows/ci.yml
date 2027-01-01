@@ -1,0 +1,103 @@
+name: SQL Agent CI
+on:
+  push:
+    branches: [master, 'revival/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - run: python -m pip install -r requirements.lock
+      - run: python -m pip check
+      - run: python -m pytest -q
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pip-audit bandit
+      - run: python -m pip_audit -r requirements.lock
+      - run: python -m bandit -r app -lll -ii
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm audit --audit-level=high
+        working-directory: frontend
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate disposable staging configuration
+        run: |
+          python - <<'PY'
+          import base64, os, secrets
+          from pathlib import Path
+          token = secrets.token_hex(32)
+          config = {
+              "SECRET_KEY": secrets.token_hex(32),
+              "CONNECTION_ENCRYPTION_KEY": base64.urlsafe_b64encode(os.urandom(32)).decode(),
+              "POSTGRES_PASSWORD": secrets.token_hex(32),
+              "REDIS_PASSWORD": secrets.token_hex(32),
+              "METRICS_SCRAPE_TOKEN": token,
+              "AUTH_COOKIE_SECURE": "false",
+              "DEBUG": "false",
+          }
+          Path(".env").write_text("\n".join(f"{key}={value}" for key, value in config.items()))
+          Path("deploy/metrics.token").write_text(token)
+          import sqlite3
+          Path("deploy/ci-data").mkdir()
+          with sqlite3.connect("deploy/ci-data/demo.db") as db:
+              db.execute("CREATE TABLE items(category TEXT, amount INTEGER)")
+              db.execute("INSERT INTO items VALUES ('example', 10), ('another', 20)")
+          PY
+      - run: docker compose -f compose.yaml -f deploy/compose.ci.yaml config --quiet
+      - run: docker compose -f compose.yaml -f deploy/compose.ci.yaml up --build -d --wait --wait-timeout 180
+      - run: python deploy/ci_smoke.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npx playwright test
+        working-directory: frontend
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-browser-test
+          path: frontend/test-results/
+          if-no-files-found: ignore
+      - if: failure()
+        run: |
+          docker compose -f compose.yaml -f deploy/compose.ci.yaml ps
+          docker compose -f compose.yaml -f deploy/compose.ci.yaml logs --no-color --tail 100
+      - if: always()
+        run: docker compose -f compose.yaml -f deploy/compose.ci.yaml down -v

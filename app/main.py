@@ -2,16 +2,19 @@
 Main FastAPI application entry point.
 """
 
-from fastapi import FastAPI, Request
+from pathlib import Path
+from fastapi import FastAPI, Request, Depends, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
+from app.core.static_assets import CompressedStaticFiles
 from sqlalchemy import text
 from app.config import settings
 from app.database import init_db
-from app.core.middleware import log_requests_middleware, error_handler_middleware, setup_cors
-from app.api.routes import auth, agent, connections, dashboard
+from app.api.deps import require_metrics_access
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from app.core.middleware import log_requests_middleware, error_handler_middleware, setup_cors, BodyLimitMiddleware
+from app.api.routes import auth, agent, connections, dashboard, workspace, analytics, files, mutations, providers, api_keys, teams, jobs, settings as account_settings, rooms
 from app.utils.logger import get_logger
 from app.utils.redact import redact_database_url
 
@@ -32,7 +35,7 @@ logger = get_logger(__name__)
 app = FastAPI(
     title=settings.APP_NAME,
     description="AI-powered SQL Agent that enables non-technical users to interact with databases using natural language",
-    version="1.0.0",
+    version="2.0.0-dev",
     docs_url="/docs",
     redoc_url="/redoc"
 )
@@ -48,20 +51,61 @@ setup_cors(app)
 # Add middleware
 app.middleware("http")(log_requests_middleware)
 app.middleware("http")(error_handler_middleware)
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(BodyLimitMiddleware)
 
 # Include routers
 app.include_router(auth.router)
+app.include_router(workspace.router)
+app.include_router(analytics.router)
+app.include_router(files.router)
+app.include_router(mutations.router)
+app.include_router(providers.router)
+app.include_router(api_keys.router)
+app.include_router(teams.router)
+app.include_router(account_settings.router)
+app.include_router(rooms.router)
+app.include_router(jobs.router)
 app.include_router(agent.router)
 app.include_router(connections.router)  # Already has /connections prefix
 app.include_router(dashboard.router, prefix="/dashboard", tags=["Dashboard"])
 
-# Mount static files
-app.mount("/static", StaticFiles(directory="app/static"), name="static")
+# Serve the built React app on the same origin as the API. Keep the legacy
+# UI accessible during migration; a backend-only checkout remains usable.
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+WORKSPACE_DIST = STATIC_DIR / "workspace"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if WORKSPACE_DIST.is_dir():
+    app.mount("/workspace-assets", CompressedStaticFiles(directory=WORKSPACE_DIST), name="workspace-assets")
+
 
 @app.get("/")
 async def read_index():
-    return FileResponse('app/static/index.html')
+    index = WORKSPACE_DIST / "index.html"
+    if index.is_file():
+        return FileResponse(index, headers={
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; worker-src 'self'",
+            "Cache-Control": "no-store",
+        })
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/legacy", include_in_schema=False)
+async def legacy_index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics(_admin=Depends(require_metrics_access)):
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    path = WORKSPACE_DIST / "sw.js"
+    if not path.is_file():
+        raise HTTPException(404, "Frontend is not built")
+    return FileResponse(path, media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 
 @app.on_event("startup")
@@ -72,6 +116,8 @@ async def startup_event():
     """
     logger.info("Starting AI SQL Agent application...")
     
+    from app.core.tracing import start_tracing
+    start_tracing()
     # Initialize database (create tables)
     init_db()
     logger.info("Database initialized")
@@ -84,7 +130,7 @@ async def startup_event():
             conn.execute(text("SELECT 1"))
         logger.info("Database connection pool warmed up")
     except Exception as e:
-        logger.error(f"Error warming up db pool: {str(e)}")
+        logger.warning("Internal database warmup failed (%s)", type(e).__name__)
     
     # Log configuration
     logger.info(f"Database URL: {redact_database_url(settings.DATABASE_URL)}")
@@ -103,6 +149,8 @@ async def shutdown_event():
     Cleanup resources.
     """
     logger.info("Shutting down AI SQL Agent application...")
+    from app.core.tracing import stop_tracing
+    stop_tracing()
     try:
         from app.database import engine
         from app.core.connection_manager import connection_manager
@@ -110,7 +158,7 @@ async def shutdown_event():
         engine.dispose()
         logger.info("Database engines disposed")
     except Exception as e:
-        logger.error(f"Error during shutdown cleanup: {str(e)}")
+        logger.warning("Engine cleanup failed (%s)", type(e).__name__)
 
 
     return {
@@ -127,17 +175,27 @@ async def health_check():
     """
     Health check endpoint.
     """
-    return {
-        "status": "healthy",
-        "database": "connected"
-    }
+    from app.database import engine
+    from starlette.concurrency import run_in_threadpool
+
+    def check_database():
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+    try:
+        await run_in_threadpool(check_database)
+        from app.core.distributed import check_redis
+        await run_in_threadpool(check_redis)
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unhealthy", "dependencies": "unavailable"})
+    return {"status": "healthy", "database": "connected"}
 
 
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         "app.main:app",
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=8000,
         reload=settings.DEBUG
     )

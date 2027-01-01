@@ -58,4 +58,16 @@ logs/
 Thumbs.db
 
 # venv
-venv 
+venv
+.venv/
+
+frontend/node_modules/
+app/static/workspace/
+
+local-data/
+
+/deploy/metrics.token
+
+/deploy/ci-data/
+/frontend/test-results/
+/frontend/playwright-report/

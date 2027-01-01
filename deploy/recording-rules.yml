@@ -1,0 +1,5 @@
+groups:
+  - name: sql-agent-latency
+    rules:
+      - record: sql_agent:http_p95_latency_seconds:5m
+        expr: histogram_quantile(0.95, sum by (le, area) (rate(sql_agent_http_request_duration_seconds_bucket[5m])))

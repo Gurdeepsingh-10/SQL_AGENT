@@ -268,7 +268,7 @@ class MemoryManager:
             patterns = self._query_patterns[user_id]
 
             # Check if similar pattern already exists (by query hash)
-            query_hash = hashlib.md5(query.lower().strip().encode()).hexdigest()
+            query_hash = hashlib.sha256(query.lower().strip().encode()).hexdigest()
             for p in patterns:
                 if p.get("hash") == query_hash:
                     p["count"] = p.get("count", 1) + 1

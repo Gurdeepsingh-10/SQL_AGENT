@@ -14,6 +14,7 @@ Enhancements over v1:
 """
 
 import contextvars
+from threading import RLock
 from typing import Dict, Any, List, Optional
 from langchain_core.messages import HumanMessage, AIMessage
 
@@ -25,7 +26,7 @@ from app.core.agent.executor import SQLExecutor
 from app.core.agent.schema_inspector import SchemaInspector, _get_dialect
 from app.core.agent.memory_manager import memory_manager
 from app.core.agent.context_pruner import context_pruner
-from app.core.sql_guard import classify_sql_risk, inject_row_limit
+from app.core.sql_guard import classify_sql_risk
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -57,30 +58,29 @@ MAX_RE_REASONING_ATTEMPTS = 3  # Hard circuit-breaker: stop looping after 3 bad 
 
 _inspector_cache: Dict[int, SchemaInspector] = {}
 _validator_cache: Dict[int, Any] = {}
+_cache_lock = RLock()
 
 
 def _get_cached_inspector(engine) -> SchemaInspector:
     """Return a cached SchemaInspector for the given engine, or create one."""
     key = id(engine)
-    if key not in _inspector_cache:
-        _inspector_cache[key] = SchemaInspector(engine)
-        # Limit cache size (prevent memory leak after many connection changes)
-        if len(_inspector_cache) > 50:
-            oldest = next(iter(_inspector_cache))
-            del _inspector_cache[oldest]
-            if oldest in _validator_cache:
-                del _validator_cache[oldest]
-    return _inspector_cache[key]
+    with _cache_lock:
+        if key not in _inspector_cache:
+            _inspector_cache[key] = SchemaInspector(engine)
+            if len(_inspector_cache) > 16:
+                oldest = next(iter(_inspector_cache))
+                removed = _inspector_cache.pop(oldest)
+                removed._executor.shutdown(wait=False)
+                _validator_cache.pop(oldest, None)
+        return _inspector_cache[key]
 
 
 def _get_cached_validator(engine) -> Any:
-    """Return a cached SQLValidator for the given engine."""
-    from app.core.agent.validator import SQLValidator as _SQLValidator
     key = id(engine)
-    if key not in _validator_cache:
-        inspector = _get_cached_inspector(engine)
-        _validator_cache[key] = _SQLValidator(inspector)
-    return _validator_cache[key]
+    with _cache_lock:
+        if key not in _validator_cache:
+            _validator_cache[key] = SQLValidator(_get_cached_inspector(engine))
+        return _validator_cache[key]
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +158,7 @@ def parse_intent(state: AgentState) -> Dict[str, Any]:
 
     logger.info(
         f"[parse_intent] intent={intent} confidence={confidence:.2f} "
-        f"sub_tasks={len(sub_tasks)} resolved='{resolved_query[:60]}'"
+        f"sub_tasks={len(sub_tasks)}"
     )
 
     # CRITICAL: Reset ALL per-turn mutable fields to prevent stale state bleed-through.
@@ -244,7 +244,7 @@ def generate_sql(state: AgentState) -> Dict[str, Any]:
                 f"({len(relevant_tables)} tables + neighbors)"
             )
         except Exception as e:
-            logger.warning(f"[generate_sql] Schema pruning failed, falling back to full: {e}")
+            logger.warning("Schema pruning unavailable")
 
     # If this is a re-reasoning attempt, enrich the query with correction hints
     correction_hint = ""
@@ -286,14 +286,17 @@ def generate_sql(state: AgentState) -> Dict[str, Any]:
         schema_context=schema_context,
         dialect=dialect,
         reasoning=reasoning,
-        last_sql_context=_get_last_sql_from_history(state.get("messages", [])),
+        last_sql_context=state.get("memory_context") or _get_last_sql_from_history(state.get("messages", [])),
     )
 
     sql_query = result.get("sql")
+    if result.get("clarification") and not sql_query:
+        return {"error": "AMBIGUOUS_REQUEST", "sql_query": None,
+                "messages": [AIMessage(content=str(result["clarification"])[:1000])]}
 
     if not sql_query:
         error_msg = result.get("error", "Failed to generate SQL")
-        logger.error(f"[generate_sql] SQL generation failed: {error_msg}")
+        logger.warning("SQL generation failed")
         return {
             "error": error_msg,
             "dialect": dialect,
@@ -343,13 +346,28 @@ def validate_sql(state: AgentState) -> Dict[str, Any]:
     if not engine:
         return {"error": "Database engine not available in context"}
 
+    # A generated mutation is a proposal, never an execution. The separate
+    # mutation endpoint revalidates role, credentials, SQL and one-time approval.
+    risk, _ = classify_sql_risk(sql_query, engine.dialect.name)
+    if risk in {"CONFIRM", "DANGER"} or state.get("intent") == "TCL":
+        if state.get("intent") not in {"INSERT", "UPDATE", "DELETE", "DDL", "TCL"}:
+            return {"error": "A read request cannot propose database changes.", "sql_query": None}
+        from app.core.mutations import validate_mutation_plan
+        try:
+            canonical, _, _ = validate_mutation_plan(sql_query, engine.dialect.name, admin=True)
+        except Exception:
+            return {"error": "This database change is not supported by the write policy.", "sql_query": None}
+        return {"sql_query": canonical, "requires_re_reasoning": False,
+                "sql_requires_confirmation": True,
+                "messages": [AIMessage(content="I've prepared a database change for your review. Nothing has been modified.")]}
+
     # Use cached inspector + validator — avoids DB schema re-fetch on every call
     validator = _get_cached_validator(engine)
 
-    validation = validator.validate(sql_query, state.get("intent"))
+    validation = validator.validate(sql_query, state.get("intent"), dialect=engine.dialect.name)
 
-    is_valid = validation.get("is_valid", True)
-    is_safe = validation.get("is_safe", True)
+    is_valid = validation.get("is_valid", False)
+    is_safe = validation.get("is_safe", False)
     errors = validation.get("errors", [])
     warnings = validation.get("warnings", [])
     schema_errors = validation.get("schema_errors", {})
@@ -426,32 +444,15 @@ def execute_sql(state: AgentState) -> Dict[str, Any]:
     if not engine:
         return {"error": "Database engine not available in context"}
 
-    # ── Two-step confirmation gate ───────────────────────────────────────
-    confirmed = state.get("confirmed", False)
-    risk, risk_msg = classify_sql_risk(sql_query)
+    if state.get("sql_requires_confirmation"):
+        return {"messages": [AIMessage(content="Review the proposed change before applying it. Nothing has been modified.")]}
 
-    if risk == "BLOCKED":
-        return {"error": risk_msg, "messages": [AIMessage(content=risk_msg)]}
-
-    if risk in ("CONFIRM", "DANGER") and not confirmed:
-        # Pause and ask user to confirm before touching the DB
-        logger.info(f"[execute_sql] Pausing for user confirmation ({risk}): {sql_query[:80]}")
-        return {
-            "sql_requires_confirmation": True,
-            "sql_query": sql_query,
-            "messages": [
-                AIMessage(
-                    content=(
-                        f"{risk_msg}\n\n"
-                        f"```sql\n{sql_query}\n```\n\n"
-                        "Reply **confirm** to execute, or ask something else to cancel."
-                    )
-                )
-            ],
-        }
-
-    # ── Row-cap injection (prevents SELECT * blowups) ─────────────────────────
-    sql_query = inject_row_limit(sql_query)
+    # Mutation execution is deliberately disabled until server-bound approval,
+    # role authorization, and transaction handling are implemented.
+    risk, risk_msg = classify_sql_risk(sql_query, engine.dialect.name)
+    if risk != "SAFE":
+        message = risk_msg if risk == "BLOCKED" else "Data modifications are disabled during the security upgrade."
+        return {"error": message, "sql_requires_confirmation": False, "messages": [AIMessage(content=message)]}
 
     # Reuse executor (stateless — safe to cache per engine)
     executor = SQLExecutor(engine)
@@ -501,15 +502,6 @@ def execute_sql(state: AgentState) -> Dict[str, Any]:
                     # accurate row counts after DML.
                     _inspector_cache[key].clear_row_count_cache()
                 logger.info(f"[execute_sql] {intent} — schema cache busted, row counts will refresh")
-
-    # Record successful pattern in long-term memory
-    if connection_id:
-        memory_manager.record_successful_pattern(
-            user_id=0,  # Will be enriched in route handler
-            query=state.get("resolved_query") or state["query"],
-            sql=sql_query,
-            intent=intent,
-        )
 
     return {
         "sql_results": result.get("data"),

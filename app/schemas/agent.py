@@ -11,7 +11,7 @@ Enhancements:
 
 from pydantic import BaseModel, Field
 from datetime import datetime
-from typing import Optional, List, Any, Dict
+from typing import Literal, Optional, List, Any, Dict
 
 
 # ---------------------------------------------------------------------------
@@ -25,6 +25,9 @@ class AgentQueryRequest(BaseModel):
         None,
         description="Target database connection ID (uses default if not provided)"
     )
+    room_id: Optional[int] = Field(None, ge=1, description="Shared playground; membership is checked on the server")
+    provider_mode: Literal["server", "personal", "local"] = "server"
+    allow_external_ai: bool = Field(False, description="Explicit permission to send prompt/schema to configured external AI providers")
     confirmed: bool = Field(
         False,
         description="Set to True when the user has approved a DDL/DML confirmation modal"

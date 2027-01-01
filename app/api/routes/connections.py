@@ -226,9 +226,24 @@ async def delete_connection(
             detail="Connection not found"
         )
     
-    # Close cached engine
+    from app.models.rooms import PlaygroundRoom
+    if db.query(PlaygroundRoom.id).filter_by(connection_id=connection_id, owner_id=current_user.id).first():
+        raise HTTPException(409, "Close shared playground rooms before deleting this connection")
+    # Close cached engine and invalidate distributed metadata.
+    from app.core.distributed import invalidate_schema
+    invalidate_schema(current_user.id, connection_id, connection.connection_url)
     connection_manager.close_connection(connection_id)
     
+    from app.models.workspace import WorkspaceHistory, SavedQuery, SavedQueryVersion, WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential, AssistantTurn
+    saved_ids = db.query(SavedQuery.id).filter_by(connection_id=connection.id, user_id=current_user.id)
+    db.query(SavedQueryVersion).filter(SavedQueryVersion.query_id.in_(saved_ids)).delete(synchronize_session=False)
+    db.query(SavedQuery).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
+    db.query(WorkspaceHistory).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
+    for model in (WorkspaceDashboard, BusinessMetric, MutationApproval, WriteCredential, AssistantTurn):
+        db.query(model).filter_by(connection_id=connection.id, user_id=current_user.id).delete()
+    from app.models.jobs import QueryJob, ScheduledQuery
+    for model in (QueryJob, ScheduledQuery):
+        db.query(model).filter_by(user_id=current_user.id, connection_id=connection.id).delete()
     db.delete(connection)
     db.commit()
     

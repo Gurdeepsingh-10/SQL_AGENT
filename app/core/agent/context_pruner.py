@@ -15,7 +15,7 @@ conservative enough for most LLMs.
 """
 
 from typing import List, Dict, Any, Optional, Tuple
-from groq import Groq
+from app.core.llm_gateway import gateway, LLMUnavailable
 from app.config import settings
 from app.utils.logger import get_logger
 import time
@@ -142,7 +142,7 @@ class ContextPruner:
     """
 
     def __init__(self):
-        self.client = Groq(api_key=settings.GROQ_API_KEY)
+        self.client = gateway
         self.model = settings.GROQ_MODEL
 
     # ------------------------------------------------------------------
@@ -295,7 +295,7 @@ Conversation:
 Return a dense 3-5 sentence summary that preserves all critical context."""
 
         try:
-            response = self.client.chat.completions.create(
+            content = self.client.complete(
                 model=self.model,
                 messages=[  # type: ignore[arg-type]
                     {
@@ -307,10 +307,9 @@ Return a dense 3-5 sentence summary that preserves all critical context."""
                 temperature=0.1,
                 max_tokens=400,
             )
-            content = response.choices[0].message.content
             return content.strip() if content else None
         except Exception as e:
-            logger.error(f"[ContextPruner] Summarization error: {e}")
+            logger.warning("Conversation summarization unavailable")
             return None
 
     # ------------------------------------------------------------------

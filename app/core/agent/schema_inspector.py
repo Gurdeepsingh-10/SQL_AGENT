@@ -11,7 +11,8 @@ Enhancements over v1:
 - Strict schema grounding helpers used by SQLValidator
 """
 
-from sqlalchemy import inspect, text
+from sqlalchemy import text
+from app.core.introspection import inspect_target
 from sqlalchemy.engine import Engine
 from typing import Dict, List, Any, Optional, Set, Tuple
 from app.utils.logger import get_logger
@@ -83,6 +84,8 @@ def _get_dialect(engine: Engine) -> str:
         return "mssql"
     if "oracle" in name:
         return "oracle"
+    if "duckdb" in name:
+        return "duckdb"
     return "sqlite"
 
 
@@ -105,7 +108,7 @@ class SchemaInspector:
     def __init__(self, engine: Engine):
         self.engine = engine
         self.dialect = _get_dialect(engine)
-        self._inspector = inspect(engine)
+        self._inspector = inspect_target(engine)
         self._schema_cache: Optional[Dict[str, Any]] = None
         self._schema_fingerprint: Optional[str] = None
         self._cache_timestamp: float = 0.0
@@ -133,12 +136,12 @@ class SchemaInspector:
 
         try:
             # Create a fresh inspector per query to ensure thread safety
-            insp = inspect(self.engine)
-            tables = insp.get_table_names()
+            insp = inspect_target(self.engine)
+            tables = insp.get_table_names()[:100]
             logger.debug(f"[SchemaInspector] Found {len(tables)} tables")
             return tables
         except Exception as e:
-            logger.error(f"[SchemaInspector] get_all_tables error: {e}")
+            logger.warning("Schema table listing failed")
             return []
 
     # ------------------------------------------------------------------
@@ -157,7 +160,7 @@ class SchemaInspector:
         """
         try:
             # Use provided inspector (for sequential) or fresh one (for parallel)
-            insp = shared_inspector or inspect(self.engine)
+            insp = shared_inspector or inspect_target(self.engine)
             columns_raw = insp.get_columns(table_name)
             pk_info = insp.get_pk_constraint(table_name)
             fk_list = insp.get_foreign_keys(table_name)
@@ -192,7 +195,7 @@ class SchemaInspector:
                 )
 
             # Use override (from batch) or fetch individually
-            row_count = row_count_override if row_count_override is not None else self._get_row_count(table_name)
+            row_count = row_count_override  # Do not scan every table while assembling schema context.
 
             indexed_cols: List[str] = []
             for idx in indexes:
@@ -210,7 +213,7 @@ class SchemaInspector:
             }
 
         except Exception as e:
-            logger.error(f"[SchemaInspector] get_table_schema({table_name}) error: {e}")
+            logger.warning("Schema table inspection failed")
             return {"table_name": table_name, "columns": [], "row_count": 0,
                     "primary_keys": [], "foreign_keys": [], "indexed_columns": []}
 
@@ -240,15 +243,6 @@ class SchemaInspector:
         # ── Fingerprint check: detects DDL changes ─────────────────────────
         current_tables = self.get_all_tables()
         current_fp = self._compute_fingerprint(current_tables)
-
-        if (
-            not force_refresh
-            and self._schema_cache is not None
-            and current_fp == self._schema_fingerprint
-        ):
-            logger.debug("[SchemaInspector] Returning fingerprint-validated cache")
-            self._cache_timestamp = now  # refresh TTL
-            return self._schema_cache
 
         logger.info(
             f"[SchemaInspector] Building full schema for {len(current_tables)} tables "
@@ -292,7 +286,7 @@ class SchemaInspector:
                             }
                         )
             except Exception as e:
-                logger.error(f"[SchemaInspector] Failed parallel fetch for {table}: {e}")
+                logger.warning("Schema metadata fetch failed")
 
         self._schema_cache = schema
         self._schema_fingerprint = current_fp
@@ -375,7 +369,7 @@ class SchemaInspector:
             tinfo = schema["tables"].get(table_name)
             if not tinfo: continue
             
-            lines.append(f"TABLE: {table_name}  ({tinfo['row_count']} rows)")
+            lines.append(f"TABLE: {table_name}  ({tinfo['row_count'] if tinfo['row_count'] is not None else 'unknown'} rows)")
             lines.append("  Columns:")
             for col in tinfo["columns"]:
                 parts = [f"    {col['name']} {col['type']}"]
@@ -573,11 +567,12 @@ class SchemaInspector:
 
     def _get_row_count(self, table_name: str) -> int:
         try:
-            with self.engine.connect() as conn:
-                result = conn.execute(text(f"SELECT COUNT(*) FROM {table_name}"))
-                return result.scalar() or 0
+            from app.core.agent.executor import SQLExecutor
+            quoted = self.engine.dialect.identifier_preparer.quote_identifier(table_name)
+            result = SQLExecutor(self.engine).execute_query(f"SELECT COUNT(*) AS total FROM {quoted}", max_rows=1, timeout=3)
+            return result["data"][0]["total"] if result["success"] and result["data"] else None
         except Exception as e:
-            logger.warning(f"[SchemaInspector] Row count failed for {table_name}: {e}")
+            logger.warning("Schema row count failed")
             return 0
 
     def _batch_get_row_counts(self, table_names: List[str]) -> Dict[str, int]:
@@ -592,7 +587,7 @@ class SchemaInspector:
     def _compute_fingerprint(tables: List[str]) -> str:
         """Stable fingerprint of the table list for cache invalidation."""
         key = json.dumps(sorted(tables))
-        return hashlib.md5(key.encode()).hexdigest()
+        return hashlib.sha256(key.encode()).hexdigest()
 
     @staticmethod
     def _fuzzy_match(name: str, candidates: List[str], top_n: int = 3) -> List[str]:

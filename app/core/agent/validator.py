@@ -16,6 +16,7 @@ import re
 import sqlparse
 from typing import TYPE_CHECKING, Dict, Any, List, Optional, Set
 from app.config import settings
+from app.core.sql_guard import classify_sql_risk
 from app.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -87,7 +88,7 @@ class SQLValidator:
     # Primary validation entry point
     # ------------------------------------------------------------------
 
-    def validate(self, sql: str, intent: Optional[str] = None) -> Dict[str, Any]:
+    def validate(self, sql: str, intent: Optional[str] = None, dialect: str = "postgresql") -> Dict[str, Any]:
         """
         Comprehensive validation pipeline.
 
@@ -107,31 +108,19 @@ class SQLValidator:
         schema_errors: Dict[str, Any] = {}
         requires_re_reasoning = False
 
-        # 1. Always-blocked keywords
-        always_blocked = self._check_always_blocked(sql)
-        if not always_blocked["is_safe"]:
-            errors.append(always_blocked["message"])
-
-        # 2. Permission-based operation checks
-        perm = self._check_operation_permissions(sql)
-        if not perm["allowed"]:
-            errors.append(perm["message"])
-
-        # 3. SQL injection patterns
-        inj = self._check_sql_injection(sql)
-        if not inj["is_safe"]:
-            errors.append(inj["message"])
-
-        # 4. Syntax validation (multi-statement detection)
-        syn = self._validate_syntax(sql)
-        if not syn["is_valid"]:
-            errors.append(syn["message"])
+        # Trust the dialect-specific AST policy, not substring/regex matches
+        # against values or legitimate SQL constructs such as UNION.
+        risk, risk_message = classify_sql_risk(sql, dialect)
+        if risk != "SAFE":
+            errors.append(risk_message or "SQL blocked by the read-only policy")
 
         # 5. Strict schema cross-checking (most important for hallucination prevention)
         if self.schema_inspector and not errors:
-            schema_check = self._strict_schema_check(sql)
+            schema_check = self._strict_schema_check(sql, dialect)
             schema_errors = schema_check
             if not schema_check["valid"]:
+                if schema_check.get("check_failed"):
+                    errors.append("Could not verify the database schema.")
                 missing_tables = schema_check.get("missing_tables", [])
                 missing_cols = schema_check.get("missing_columns", {})
                 suggestions = schema_check.get("suggestions", {})
@@ -176,14 +165,10 @@ class SQLValidator:
         if gb_check["has_issues"]:
             warnings.extend(gb_check["issues"])
 
-        sanitized = self.sanitize_sql(sql)
+        sanitized = sql.strip()
 
         is_valid = len(errors) == 0
-        is_safe = (
-            always_blocked["is_safe"]
-            and inj["is_safe"]
-            and perm["allowed"]
-        )
+        is_safe = risk == "SAFE"
 
         return {
             "is_valid": is_valid,
@@ -273,26 +258,20 @@ class SQLValidator:
                 if s.get_type() is not None and str(s).strip().rstrip(";").strip()
             ]
 
-            if len(non_empty) > 1:
-                # Check if all statements are INSERTs — we allow multiple INSERTs for batch loading
-                all_inserts = all(s.get_type() == 'INSERT' for s in non_empty)
-                if not all_inserts:
-                    return {
-                        "is_valid": False,
-                        "message": "Multiple SQL statements detected — only single statements or multiple INSERTs allowed",
-                    }
+            if len(non_empty) != 1:
+                return {"is_valid": False, "message": "Exactly one SQL statement is required"}
 
             return {"is_valid": True, "message": "Syntax valid"}
 
         except Exception as e:
-            logger.error(f"[SQLValidator] Syntax error: {e}")
-            return {"is_valid": False, "message": f"Syntax error: {e}"}
+            logger.warning("[SQLValidator] SQL syntax validation failed")
+            return {"is_valid": False, "message": "SQL syntax validation failed"}
 
     # ------------------------------------------------------------------
     # Strict schema cross-checking
     # ------------------------------------------------------------------
 
-    def _strict_schema_check(self, sql: str) -> Dict[str, Any]:
+    def _strict_schema_check(self, sql: str, dialect: str = "postgresql") -> Dict[str, Any]:
         """
         Extract all table and column references from the SQL and validate
         them against the live schema.  Returns the same structure as
@@ -300,16 +279,17 @@ class SQLValidator:
         """
         try:
             assert self.schema_inspector is not None
-            tables = self._extract_table_names(sql)
+            tables = self._extract_table_names(sql, dialect)
             columns_by_table = self._extract_columns_by_table(sql, tables)
 
             result = self.schema_inspector.validate_references(tables, columns_by_table)
             return result
 
         except Exception as e:
-            logger.warning(f"[SQLValidator] Schema check error: {e}")
+            logger.warning("[SQLValidator] Schema check failed")
             return {
-                "valid": True,
+                "valid": False,
+                "check_failed": True,
                 "missing_tables": [],
                 "missing_columns": {},
                 "suggestions": {},
@@ -323,46 +303,16 @@ class SQLValidator:
         "dual",  # Oracle
     })
 
-    def _extract_table_names(self, sql: str) -> List[str]:
-        """Extract table names from FROM, JOIN, INTO, UPDATE clauses.
-        Handles schema-qualified references (schema.table) and skips system schemas.
-        """
-        tables: Set[str] = set()
-
-        # Match both plain table names AND schema-qualified ones: schema.table or `schema`.`table`
-        patterns = [
-            r"\bFROM\s+([`\"\[]?[\w]+[`\"\]]?(?:\.[`\"\[]?[\w]+[`\"\]]?)?)",
-            r"\bJOIN\s+([`\"\[]?[\w]+[`\"\]]?(?:\.[`\"\[]?[\w]+[`\"\]]?)?)",
-            r"\bINTO\s+([`\"\[]?[\w]+[`\"\]]?(?:\.[`\"\[]?[\w]+[`\"\]]?)?)",
-            r"\bUPDATE\s+([`\"\[]?[\w]+[`\"\]]?(?:\.[`\"\[]?[\w]+[`\"\]]?)?)",
-        ]
-
-        skip_keywords = {
-            "SELECT", "FROM", "WHERE", "SET", "VALUES",
-            "TABLE", "DATABASE", "SCHEMA",
-        }
-
-        for pattern in patterns:
-            for match in re.finditer(pattern, sql, re.IGNORECASE):
-                raw = match.group(1).strip("`\"[]")
-
-                # Handle schema-qualified names: schema.table
-                if "." in raw:
-                    schema_part, table_part = raw.split(".", 1)
-                    schema_part = schema_part.strip("`\"[]")
-                    table_part = table_part.strip("`\"[]")
-                    # Skip if it's a known system schema — these are always valid
-                    if schema_part.lower() in self._SYSTEM_SCHEMAS:
-                        continue
-                    # Otherwise validate just the table part
-                    name = table_part
-                else:
-                    name = raw
-
-                if name.upper() not in skip_keywords:
-                    tables.add(name)
-
-        return list(tables)
+    def _extract_table_names(self, sql: str, dialect: str = "postgresql") -> List[str]:
+        """Extract physical tables, excluding CTE aliases and system schemas."""
+        import sqlglot
+        from sqlglot import exp
+        dialect_name = {"postgresql": "postgres", "sqlite": "sqlite", "mysql": "mysql"}.get(dialect, dialect)
+        statement = sqlglot.parse_one(sql, read=dialect_name)
+        ctes = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
+        return sorted({table.name for table in statement.find_all(exp.Table)
+                       if table.name and table.db.lower() not in self._SYSTEM_SCHEMAS
+                       and (table.db or table.name.lower() not in ctes)})
 
     def _extract_columns_by_table(
         self, sql: str, tables: List[str]

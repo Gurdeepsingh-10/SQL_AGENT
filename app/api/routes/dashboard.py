@@ -100,7 +100,8 @@ async def get_db_telemetry(
         total_tables = full_schema.get("total_tables", 0)
         tables_dict = full_schema.get("tables", {})
 
-        total_rows = sum(t.get("row_count", 0) for t in tables_dict.values())
+        counts = [t.get("row_count") for t in tables_dict.values()]
+        total_rows = sum(counts) if all(isinstance(c, int) for c in counts) else None
         total_columns = sum(len(t.get("columns", [])) for t in tables_dict.values())
 
         # DB Size (PostgreSQL)
@@ -113,7 +114,7 @@ async def get_db_telemetry(
                     )
                     db_size_str = result.scalar()
             except Exception as e:
-                logger.warning(f"Could not fetch DB size: {e}")
+                logger.warning("Could not fetch DB size (%s)", type(e).__name__)
 
         # Per-table schema details (row count + column count + pk info)
         schema_details = {}
@@ -168,8 +169,8 @@ async def get_db_telemetry(
         }
 
     except Exception as e:
-        logger.error(f"DB telemetry error: {e}")
-        return {"success": False, "error": str(e)}
+        logger.warning("DB telemetry unavailable (%s)", type(e).__name__)
+        return {"success": False, "error": "Database telemetry unavailable"}
 
 
 # ── Agent Telemetry ───────────────────────────────────────────────────────────
@@ -202,7 +203,7 @@ async def get_agent_telemetry(
     total_queries = len(recent_queries)
 
     # Fetch LangSmith data up front — needed for cost metrics below
-    langsmith_stats = _get_langsmith_token_stats()
+    langsmith_stats = {"configured": False, "total_tokens": None, "total_cost_usd": None}
 
     if total_queries == 0:
         return {
@@ -229,7 +230,7 @@ async def get_agent_telemetry(
     valid_latencies = [q.execution_time for q in recent_queries if q.execution_time is not None]
     avg_latency = sum(valid_latencies) / len(valid_latencies) if valid_latencies else 0.0
     peak_latency = max(valid_latencies) if valid_latencies else 0.0
-    avg_tokens_per_query = round(langsmith_stats.get("total_tokens", 0) / total_queries, 1) if total_queries else 0
+    avg_tokens_per_query = round((langsmith_stats.get("total_tokens") or 0) / total_queries, 1) if total_queries else 0
 
     # Estimated cost (Llama-3 70B on Groq: ~$0.0009 / 1k tokens)
     total_tokens = langsmith_stats.get("total_tokens") or 0

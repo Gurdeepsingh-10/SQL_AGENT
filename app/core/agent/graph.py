@@ -66,7 +66,7 @@ def route_after_parse_intent(state: AgentState) -> str:
     if intent == "UNKNOWN" or confidence < 0.6:
         return "clarify_query"
 
-    if intent in {"QUERY", "INSERT", "UPDATE", "DELETE", "DDL"}:
+    if intent in {"QUERY", "INSERT", "UPDATE", "DELETE", "DDL", "TCL"}:
         return "generate_sql"
 
     return END
@@ -156,7 +156,7 @@ workflow.add_edge("execute_sql", END)
 # Compile with MemorySaver for conversation persistence
 # ---------------------------------------------------------------------------
 
-graph = workflow.compile(checkpointer=MemorySaver())
+graph = workflow.compile()  # Request-local state; avoid stale shared checkpoints.
 
 
 # ---------------------------------------------------------------------------

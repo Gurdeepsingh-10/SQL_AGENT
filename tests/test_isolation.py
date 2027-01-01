@@ -28,3 +28,18 @@ def test_db_override_removed_after_test():
 
     assert get_db not in app.dependency_overrides
 
+
+
+def test_socketpair_allowed_but_application_network_blocked():
+    import socket
+    import pytest
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        with pytest.raises(AssertionError, match="External network"):
+            sock.connect(("127.0.0.1", 1))
+    left, right = socket.socketpair()
+    try:
+        left.sendall(b"ok")
+        assert right.recv(2) == b"ok"
+    finally:
+        left.close()
+        right.close()

@@ -11,13 +11,13 @@ class UserCreate(BaseModel):
     """Schema for user registration."""
     email: EmailStr
     username: str = Field(..., min_length=3, max_length=50)
-    password: str = Field(..., min_length=8)
+    password: str = Field(..., min_length=8, max_length=128)
 
 
 class UserLogin(BaseModel):
     """Schema for user login."""
     email: EmailStr
-    password: str
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class Token(BaseModel):
@@ -37,6 +37,7 @@ class UserResponse(BaseModel):
     email: str
     username: str
     is_active: bool
+    role: str = "user"
     created_at: datetime
     
     class Config:
